@@ -85,7 +85,8 @@ from harness.ejecutores.adaptadores import adaptador
 from harness.nucleo import auditoria, publicar
 from harness.nucleo import db as dbmod
 from harness.nucleo import satelites as sat
-from harness.nucleo.cuota import RE_IMAGEN, SIN_SESION_S, es_sin_cuota, es_sin_sesion, hasta_de_cuota
+from harness.nucleo.cuota import (RE_IMAGEN, SIN_SESION_S, es_sin_cuota, es_sin_sesion, hasta_de_cuota, mismo_modelo,
+                                  modelo_del_limite)
 from harness.nucleo.lecciones import anotar_leccion, aprobadas
 from harness.nucleo.tareas import (INSTRUCCION_ENTREGA, NADA, duda_de, encolar, entrega_de, entrega_del_registro,
                                    leer_tarea_md, pasada_de_tope, recortar_texto, resolver_ejecutor, satelites_de,
@@ -1548,11 +1549,11 @@ class Supervisor:
         t = self.db.tarea(s.tarea["id"])
         informado = None if sesion else hasta_de_cuota(texto)
         hasta = time.time() + SIN_SESION_S if sesion else informado or time.time() + self.espera_cuota
-        afectados = [x for x in self.slots if x.proveedor == s.proveedor] or [s]
+        afectados = self._afectados(s, texto)
         for x in afectados:  # el mismo proveedor (la misma cuenta) se queda sin cuota para todos sus ejecutores
             self.db.poner_sin_cuota(x.nombre, hasta)
             self.db.poner_meta(f"corte:{x.nombre}", json.dumps(
-                {"cuando": time.time(), "hasta": hasta, "informado": bool(informado), "status": status,
+                {"cuando": time.time(), "hasta": hasta, "informado": bool(informado), "status": status, "texto": texto[:600],
                  "tarea": t["id"], "por": s.nombre, "sesion": sesion}, ensure_ascii=False))
         self._guardar_avance(s, "antes de quedarse sin " + ("sesión" if sesion else "cuota"))
         nuevo = self._elegir_respaldo(s)
@@ -1580,6 +1581,15 @@ class Supervisor:
             self._ev("emergencia", f"{aviso}. No hay otro ejecutor con cuota: la tarea espera y sigue sola a las "
                                    f"{dbmod.hora_de(hasta)}.", t["id"], s.nombre)
         self._liberar(s)
+
+    def _afectados(self, s, texto=""):
+        """Quiénes se quedan sin cuota con él: los de su proveedor (la misma cuenta). Si el error nombra un modelo (los límites
+        gratuitos de Gemini van por modelo), solo los de ese modelo: los otros siguen teniendo la suya."""
+        juntos = [x for x in self.slots if x.proveedor == s.proveedor] or [s]
+        modelo = modelo_del_limite(texto)
+        if modelo and mismo_modelo(modelo, s.modelo):
+            juntos = [x for x in juntos if x is s or mismo_modelo(modelo, x.modelo)]
+        return juntos
 
     def _sin_sesion(self, s, t, nuevo):
         """Cierra la emergencia de una sesión vencida: qué tiene que hacer el usuario y a quién pasa la tarea."""

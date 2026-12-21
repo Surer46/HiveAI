@@ -5,6 +5,7 @@ mensaje del modelo se devuelve tal como llegó (sus bloques de razonamiento y fi
 La excepción es «max_contexto» (80 000 tokens por omisión; 0 la apaga): al pasarlo, los resultados viejos de herramientas se cambian por un renglón.
 Se hace de una vez y pocas veces, porque cada recorte obliga a reenviar todo sin caché.
 """
+import collections
 import http.client
 import json
 import re
@@ -43,14 +44,21 @@ class Turno:
 
 class Cliente:
     ruta_modelos = "/models"
+    VENTANA = 60  # segundos del límite «por minuto»
 
     def __init__(self, p, clave, modelo, sistema, herramientas, esfuerzo="", max_salida=0, espera=600, avisar=None,
-                 max_contexto=0):
+                 max_contexto=0, tokens_minuto=0, cache_1h=False):
         self.p, self.clave, self.modelo, self.sistema = p, clave, modelo, sistema
         self.herramientas, self.esfuerzo, self.max_salida = herramientas, esfuerzo, int(max_salida or 0)
         self.espera, self.avisar = espera or None, avisar or (lambda t: None)
         self.mensajes = []
         self.antes_de_pedir = lambda: None  # quien lleva la cuenta de peticiones del día
+        # Ritmo: tokens de entrada por minuto que admite el proveedor (los planes gratuitos tienen un tope). Se aprende del
+        # primer error que lo dice. Esperar unos segundos antes de pedir evita el error, su reintento (que también cuenta) y
+        # las pausas largas que hacen caducar la caché.
+        self.tokens_minuto, self.al_aprender = int(tokens_minuto or 0), (lambda n: None)
+        self._ventana, self._largo_previo = collections.deque(), 0
+        self.cache_1h = bool(cache_1h)
         self.max_contexto, self.contexto, self._no_antes = int(max_contexto or 0), 0, 0  # en tokens
         manejadores = [_SinRedirecciones()]
         if proveedores.es_local(p["url"]):
@@ -101,6 +109,11 @@ class Cliente:
         if not pide:
             m = re.search(r"retry in (\d+(?:\.\d+)?)\s*s", msg, re.I)
             pide = float(m.group(1)) if m else 0
+        if e.code == 429 and re.search(r"per[ _-]?minute|por minuto|\bTPM\b", crudo, re.I) and re.search(r"token", crudo, re.I):
+            m = re.search(r"\blimit:?\s*(\d+)", crudo, re.I)
+            if m and int(m.group(1)) > 0 and (not self.tokens_minuto or int(m.group(1)) < self.tokens_minuto):
+                self.tokens_minuto = int(m.group(1))
+                self.al_aprender(self.tokens_minuto)
         if e.code == 429 and dia.RE_POR_DIA.search(crudo):
             # Un límite diario no vuelve en unos minutos. Gemini dice «reintenta en 33 s» también en este caso: manda su día.
             # A los demás se les cree si piden una espera larga.
@@ -117,11 +130,42 @@ class Cliente:
         return (f"no se pudo conectar con {self.p['nombre']} en {self.p['url']}: "
                 f"{self._tapar(str(getattr(e, 'reason', None) or e))}.{pista}")
 
+    def _estimar(self):
+        """Tokens de entrada de la próxima petición: los de la anterior más lo agregado desde entonces (unos 3,5 caracteres
+        por token)."""
+        largo = len(json.dumps(self.mensajes, ensure_ascii=False))
+        nuevo = max(0, largo - self._largo_previo) if self.contexto else largo
+        return self.contexto + int(nuevo / 3.5)
+
+    def _a_ritmo(self):
+        """Si la próxima petición pasaría el límite por minuto, espera lo justo para que no."""
+        if not self.tokens_minuto:
+            return
+        ahora, est = time.time(), self._estimar()
+        while self._ventana and ahora - self._ventana[0][0] >= self.VENTANA:
+            self._ventana.popleft()
+        usados, hasta = sum(n for _, n in self._ventana), None
+        for t, n in self._ventana:
+            if usados + est <= self.tokens_minuto * 0.95:
+                break
+            usados, hasta = usados - n, t + self.VENTANA
+        if hasta and est <= self.tokens_minuto:
+            espera = max(0.0, hasta - ahora)
+            self.avisar(f"espera {espera:.0f} s para no pasar el límite de {self.tokens_minuto:,} tokens por minuto"
+                        .replace(",", " "))
+            time.sleep(espera)
+
+    def _anotar(self, entrada):
+        """Lo que entró en esta petición (también lo leído de la caché: el límite por minuto lo cuenta)."""
+        self._ventana.append((time.time(), entrada))
+        self._largo_previo = len(json.dumps(self.mensajes, ensure_ascii=False))
+
     def _pedir(self, ruta, cuerpo, leer):
         """Con reintentos de lo pasajero. Un silencio más largo que el límite se repite una sola vez: pudo cobrarse."""
         mudos = 0
         for i in range(len(ESPERAS) + 1):
             pide = 0
+            self._a_ritmo()
             self.antes_de_pedir()
             try:
                 with self._abrir(ruta, cuerpo) as r:
@@ -178,7 +222,9 @@ class ClienteAnthropic(Cliente):
 
     def turno(self):
         cuerpo = {"model": self.modelo, "max_tokens": self.max_salida or 64000, "stream": True,
-                  "system": self.sistema, "messages": self.mensajes, "cache_control": {"type": "ephemeral"},
+                  "system": self.sistema, "messages": self.mensajes,
+                  # Una hora (escribirla cuesta el doble) si los comandos del turno suelen pasar de los 5 minutos de siempre.
+                  "cache_control": {"type": "ephemeral", **({"ttl": "1h"} if self.cache_1h else {})},
                   "tools": [{"name": h["name"], "description": h["description"], "input_schema": h["parameters"]}
                             for h in self.herramientas]}
         if self.esfuerzo:
@@ -211,6 +257,9 @@ class ClienteAnthropic(Cliente):
             limpios.append(b)
         if limpios:
             self.mensajes.append({"role": "assistant", "content": limpios})
+        self.contexto = ((uso.get("input_tokens") or 0) + (uso.get("cache_creation_input_tokens") or 0)
+                         + (uso.get("cache_read_input_tokens") or 0))
+        self._anotar(self.contexto)
         t.uso = {"input": (uso.get("input_tokens") or 0) + (uso.get("cache_creation_input_tokens") or 0),
                  "output": uso.get("output_tokens") or 0, "cache": {"read": uso.get("cache_read_input_tokens") or 0}}
         t.fin = {"refusal": "rechazo", "max_tokens": "cortado", "pause_turn": "cortado",
@@ -345,6 +394,7 @@ class ClienteOpenAI(Cliente):
         entrada, total = u.get("prompt_tokens") or 0, u.get("total_tokens") or 0
         cache = min(entrada, (u.get("prompt_tokens_details") or {}).get("cached_tokens") or 0)
         self.contexto = entrada
+        self._anotar(entrada)
         # Gemini cuenta lo que pensó solo en el total.
         t.uso = {"input": entrada - cache, "output": max(u.get("completion_tokens") or 0, total - entrada),
                  "cache": {"read": cache}} if u else {}

@@ -22,7 +22,7 @@ LIMITES_PROPIOS = {"max_min_comando": "limites.max_min_comando", "max_min_tarea"
                    "max_min_respuesta_api": "limites.max_min_respuesta_api"}
 DEL_REPARTO = ("nombre", "activo", "orden", "cli", "proveedor", "tope_dia", "respaldo")
 DE_LA_CLI = ("api", "url", "protocolo", "clave", "exe", "comando", "prompt_por_stdin", "banner", "modelo", "esfuerzo",
-             "permitidos", "prohibidos", "max_contexto", "max_salida", "max_vueltas", "max_peticiones_dia", "max_min_comando_patron", "imagenes", "reglas_sistema",
+             "permitidos", "prohibidos", "max_contexto", "max_salida", "max_vueltas", "max_peticiones_dia", "max_tokens_minuto", "cache_1h", "max_min_comando_patron", "imagenes", "reglas_sistema",
              "ventana", "porcentaje", "sin_hooks", "estilo")
 CONOCIDOS = {*DEL_REPARTO, *DE_LA_CLI, *LIMITES_PROPIOS}
 

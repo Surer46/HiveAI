@@ -136,6 +136,12 @@ def _de_ejecutor(datos, cfg, e):
         juntos = "" if suyo else f" Vale para todos los que usan «{e['cli']}»."
         out.append(A("max_contexto", "Contexto antes de recortar", "entero", MAX_CONTEXTO, "Al pasarlo, los resultados viejos se "
                      "cambian por un renglón." + juntos, "tokens", "no se recorta", ejecutor=e))
+        out.append(A("max_tokens_minuto", "Tokens de entrada por minuto", "entero", 0, "El límite por minuto del proveedor: se "
+                     "espera lo justo antes de pedir, en vez de chocar con él. Vacío: el que se aprenda del primer aviso." + juntos,
+                     "tokens", "sin límite", ejecutor=e))
+        if str(conf.get("api")).lower() == "anthropic":
+            out.append(A("cache_1h", "Caché de una hora", "si_no", False, "Para turnos con comandos de más de 5 minutos. Escribirla "
+                         "cuesta el doble; leerla, lo mismo." + juntos, ejecutor=e))
         out.append(A("max_peticiones_dia", "Peticiones por día", "entero", 0, "Para un plan gratuito que limita peticiones y no "
                      "tokens. Si las que quedan no alcanzan para una tarea típica, no se le da otra hasta mañana." + juntos, "",
                      "sin tope", ejecutor=e))

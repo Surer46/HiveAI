@@ -404,8 +404,16 @@ En `config.json` queda así (opcionales: `url`, `protocolo`, `esfuerzo`, `max_sa
 ejecutor, no se le da otra tarea hasta mañana. `flujo.cmd cuota` muestra cuántas lleva. Cada ejecutor lleva su propia cuenta:
 no ve lo que gastes por fuera con la misma clave.
 
+**Límite por minuto:** muchos planes limitan los tokens de entrada por minuto. Con `"max_tokens_minuto"` en su entrada (o el que el
+harness aprende del primer aviso del proveedor y guarda para los turnos siguientes), espera los segundos justos antes de pedir, en
+vez de chocar con el límite. Así no se pierden peticiones en reintentos ni se deja caducar la caché en esperas largas.
+
+**Caché de una hora (Anthropic):** `"cache_1h": true` en su entrada. Por omisión la caché dura 5 minutos, y un comando más largo (una
+batería de pruebas) la hace caducar: la petición siguiente reenvía toda la conversación. Escribirla cuesta el doble; conviene solo si
+esos comandos son frecuentes.
+
 **Si algo falla:** un límite diario no se reintenta: el ejecutor queda fuera hasta que su proveedor empiece otro día (Gemini,
-a la medianoche del Pacífico; los demás, lo que digan o la medianoche UTC). Un fallo pasajero se reintenta hasta 4 veces. Sin saldo o con el límite agotado, el ejecutor queda sin
+a la medianoche del Pacífico; los demás, lo que digan o la medianoche UTC). Si el error nombra un modelo (los límites gratuitos de Gemini van por modelo), solo quedan fuera los ejecutores de ese modelo, aunque compartan la clave. Un fallo pasajero se reintenta hasta 4 veces. Sin saldo o con el límite agotado, el ejecutor queda sin
 cuota y su tarea pasa a otro. Con la clave rechazada, queda fuera hasta que guardes una válida y corras
 `flujo.cmd reactivar <ejecutor>`.
 

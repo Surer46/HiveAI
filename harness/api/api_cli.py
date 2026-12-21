@@ -13,7 +13,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")))
-from harness.api import claves, dia, proveedores  # noqa: E402
+from harness.api import claves, dia, proveedores, ritmo  # noqa: E402
 from harness.api.clientes import ErrorApi, cliente  # noqa: E402
 from harness.api.herramientas import HERRAMIENTAS, Fallo, Negado, Taller  # noqa: E402
 from harness.comun import configuracion, rutas, tiempos, ui  # noqa: E402
@@ -96,9 +96,14 @@ def conversar(conf, modelo, esfuerzo, bloque, prompt, raiz, cuenta):
     p = proveedores.resolver(conf)
     c = cliente(p, claves.obtener(p), modelo, instrucciones(conf), HERRAMIENTAS, esfuerzo=esfuerzo,
                 max_salida=conf.get("max_salida"), max_contexto=p["max_contexto"], avisar=lambda t: e(tipo="aviso", texto=t),
+                tokens_minuto=ritmo.leer(conf, modelo, os.environ.get("FLUJO_EJECUTOR", "") or bloque),
+                cache_1h=conf.get("cache_1h") is True,
                 espera=tiempos.tiempo(ui.load_config(), "limites.max_min_respuesta_api",
                                       os.environ.get("FLUJO_EJECUTOR", "")) * 60)
     quien, tope = os.environ.get("FLUJO_EJECUTOR", "") or bloque, dia.tope(conf)
+    c.al_aprender = lambda n: (ritmo.guardar(quien, modelo, n),
+                               e(tipo="aviso", texto=f"aprendido: {modelo} admite {n:,} tokens por minuto; desde ahora se va a ese ritmo"
+                                 .replace(",", " ")))
 
     def contar():
         n = dia.peticiones(ui.DATOS, quien, p["proveedor"])

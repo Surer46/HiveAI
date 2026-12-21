@@ -2124,6 +2124,88 @@ def prueba_texto_cortado_por_cmd_no_se_guarda():
         shutil.rmtree(base, ignore_errors=True)
 
 
+def prueba_ritmo_por_minuto_y_cache_de_una_hora():
+    """Con un límite de tokens por minuto (propio o aprendido del primer aviso del proveedor), el cliente espera lo justo antes
+    de pedir en vez de chocar con él. Con «cache_1h», Anthropic recibe la caché de una hora."""
+    sys.path.insert(0, RAIZ)
+    from harness.api import proveedores
+    from harness.api.clientes import Cliente, cliente
+    avisos = []
+    s = ServidorFalso(op("listo", uso=(600, 10, 610)))
+    antes = Cliente.VENTANA
+    Cliente.VENTANA = 2
+    try:
+        c = cliente(proveedores.resolver({"api": "lmstudio", "url": s.url}), "", "m", "", [], tokens_minuto=1000,
+                    avisar=avisos.append)
+        c.usuario("hola")
+        t0 = time.time()
+        c.turno()
+        assert time.time() - t0 < 1 and not avisos  # la primera, sin espera
+        c.usuario("otra")
+        c.turno()  # 600 + 600 pasaría el 95 % de 1000: espera a que la primera salga de la ventana
+        assert time.time() - t0 >= 1.8 and "límite de 1 000 tokens por minuto" in avisos[0], avisos
+        # Aprendido del aviso del proveedor, y avisado a quien lo guarda.
+        por_minuto = {"codigo": 429, "cuerpo": {"error": {"message": "Quota exceeded for metric: generate_content_free_tier_input"
+                      "_token_count, limit: 777, model: x, description: Generate content input tokens per minute limit "
+                      "exceeded. Please retry in 0.1s."}}}
+        s.respuestas = [por_minuto, op("listo", uso=(100, 10, 110))]
+        aprendido = []
+        c = cliente(proveedores.resolver({"api": "gemini", "url": s.url}), "", "m", "", [], avisar=avisos.append)
+        c.al_aprender = aprendido.append
+        c.usuario("hola")
+        c.turno()
+        assert c.tokens_minuto == 777 and aprendido == [777], (c.tokens_minuto, aprendido)
+    finally:
+        Cliente.VENTANA = antes
+        s.cerrar()
+    for una_hora, esperado in ((True, {"type": "ephemeral", "ttl": "1h"}), (False, {"type": "ephemeral"})):
+        s = ServidorFalso(sse("end_turn", ({"type": "text", "text": ""}, [{"type": "text_delta", "text": "listo"}])))
+        try:
+            c = cliente(proveedores.resolver({"api": "anthropic", "url": s.url}), "x", "claude-opus-5-5", "", [], cache_1h=una_hora)
+            c.usuario("hola")
+            c.turno()
+            assert s.pedidos[0]["cache_control"] == esperado, s.pedidos[0]["cache_control"]
+        finally:
+            s.cerrar()
+
+
+def prueba_limite_de_un_modelo_no_saca_a_los_otros():
+    """Los límites gratuitos de Gemini van por modelo: cuando el de uno se agota, quedan fuera los ejecutores de ese modelo,
+    no los de otros modelos con la misma clave. Sin modelo en el error, toda la cuenta, como antes."""
+    sys.path.insert(0, RAIZ)
+    from harness.nucleo.cuota import mismo_modelo, modelo_del_limite
+    from harness.nucleo import db as dbmod
+    from harness.nucleo.supervisor import Supervisor
+    error = ("límite diario agotado; retry after 13241 s. Gemini respondió 429: Quota exceeded for metric: generate_content_"
+             "free_tier_requests, limit: 20, model: gemini-helium, description: Generate content requests per day limit")
+    assert modelo_del_limite(error) == "gemini-helium" and modelo_del_limite("429 Too Many Requests") == ""
+    assert mismo_modelo("gemini-helium", "gemini-4-helium") and not mismo_modelo("gemini-helium", "gemini-4-hydrogen")
+    assert mismo_modelo("models/gemini-helium", "gemini-4-helium") and not mismo_modelo("", "gemini-4-helium")
+    base = copia()
+    try:
+        def cambio(c):
+            c["ejecutores"]["api-gemini"] = {"api": "gemini", "modelo": "gemini-4-hydrogen"}
+            c["supervisor"] = {"ejecutores": [{"nombre": "Hydrogen", "cli": "api-gemini", "modelo": "gemini-4-hydrogen", "proveedor": "api-gemini"},
+                                              {"nombre": "Helium", "cli": "api-gemini", "modelo": "gemini-4-helium", "proveedor": "api-gemini"},
+                                              {"nombre": "Helium 2", "cli": "api-gemini", "modelo": "gemini-4-helium", "proveedor": "api-gemini"}]}
+        config(base, cambio)
+        b = dbmod.abrir(base)
+        sup = Supervisor(datos=base, cfg=json.load(open(os.path.join(base, "config.json"), encoding="utf-8")), base=b)
+        helium = next(x for x in sup.slots if x.nombre == "Helium")
+        assert [x.nombre for x in sup._afectados(helium, error)] == ["Helium", "Helium 2"]
+        assert [x.nombre for x in sup._afectados(helium, "Quota exceeded (429)")] == ["Hydrogen", "Helium", "Helium 2"]
+        # «reactivar» devuelve solo a los del modelo que se cortó.
+        for x in ("Helium", "Helium 2"):
+            b.poner_sin_cuota(x, time.time() + 3600)
+            b.poner_meta(f"corte:{x}", json.dumps({"texto": error}))
+        b.poner_sin_cuota("Hydrogen", time.time() + 3600)
+        cod, out = correr(base, "flujo.py", "reactivar", "Helium")
+        assert cod == 0 and "Helium, Helium 2 vuelve" in out and b.sin_cuota("Hydrogen"), out
+        b.cerrar()
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+
+
 def prueba_limite_diario_de_una_api():
     """Un 429 por día no se reintenta a los minutos: el ejecutor queda fuera hasta que su proveedor empieza otro día. Con
     «max_peticiones_dia», no pasa de ahí ni se le da una tarea que no le alcanza."""

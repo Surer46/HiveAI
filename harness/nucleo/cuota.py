@@ -33,6 +33,23 @@ def es_sin_cuota(status, texto=""):
     return status in ("CUOTA", "QUOTA", "RATE_LIMIT") or bool(RE_CUOTA.search(texto or ""))
 
 
+# «Quota exceeded for metric: ..., limit: 20, model: gemini-helium»: un límite de un modelo, no de toda la cuenta.
+RE_MODELO = re.compile(r"\bmodel:\s*([\w./:-]+)", re.I)
+
+
+def modelo_del_limite(texto):
+    """El modelo que nombra un error de cuota, o "" si es de toda la cuenta."""
+    m = RE_MODELO.search(texto or "")
+    return m.group(1).strip(".,;") if m else ""
+
+
+def mismo_modelo(del_error, configurado):
+    """¿Es el mismo modelo? Los nombres no coinciden letra por letra («gemini-helium» en el error, «gemini-4-helium»
+    configurado): basta que las palabras del error estén todas en el configurado."""
+    palabras = lambda x: set(re.findall(r"[a-z]+", (x or "").lower().rsplit("/", 1)[-1]))  # noqa: E731
+    return bool(palabras(del_error)) and palabras(del_error) <= palabras(configurado)
+
+
 RE_IMAGEN = re.compile(r"[\w./\\:-]+\.(?:png|jpe?g|gif|webp|bmp)\b", re.I)
 
 

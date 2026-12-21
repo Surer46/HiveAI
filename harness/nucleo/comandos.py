@@ -1087,6 +1087,11 @@ def main(argv=None):
             confs = (cfg.get("supervisor") or {}).get("ejecutores") or []
             prov = next(((c.get("proveedor") or "").lower() for c in confs if c["nombre"] == n), "")
             juntos = [c["nombre"] for c in confs if prov and (c.get("proveedor") or "").lower() == prov] or [n]
+            from harness.nucleo.cuota import mismo_modelo, modelo_del_limite
+            modelo = modelo_del_limite((json.loads(base.meta(f"corte:{n}") or "{}")).get("texto", ""))
+            if modelo:  # el corte fue de un modelo: vuelven solo los de ese modelo
+                modelos = {c["nombre"]: c.get("modelo") or configuracion.conf_de(cfg, c["cli"], c["nombre"]).get("modelo") for c in confs}
+                juntos = [x for x in juntos if x == n or mismo_modelo(modelo, modelos.get(x))]
             for x in juntos:  # el mismo proveedor vuelve para todos
                 base.poner_sin_cuota(x, 0)
             base.evento("cuota", f"{', '.join(juntos)} reactivado a mano")
