@@ -58,6 +58,9 @@ def pendientes(base, cfg, datos):
                    + ("se reanudan al quitar la pausa" if ui.pausado(cfg) else "no hay que hacer nada"
                       if supervisor_atiende(base) or any(turno_unico.vive(x[2]) for x in fila) else
                       "pero el supervisor no está corriendo: ábrelo («flujo.cmd») y las sube"))
+        solas, tope = [x for x in fila if not turno_unico.vive(x[2])], publicar.tamano_grupo(cfg)
+        if len(solas) > max(tope, 1):
+            out.append(f"  {len(solas)} esperan y se publican {_de_cuantas(tope)}: «flujo.cmd grupo N» prueba y sube varias juntas")
     from harness.verificacion import verificar
     lentas = verificar.cerca_del_limite(ui.verificacion(cfg) or {})
     if lentas:
@@ -453,9 +456,10 @@ def dar_veredictos(base, cfg, tareas, decision, motivo, ejecutor=None):
         except ValueError as e:
             fallos.append(str(e))
     if len(tareas) > 1 and not supervisor_atiende(base):
-        fila = {x[0] for x in fila_de_publicacion(base)}
-        for tid in [t for t in tareas if t in fila]:
-            print(f"{tid}: {publicar_tarea(base, cfg, tid, lambda t: print(t, flush=True))}", flush=True)
+        for tid in tareas:
+            if any(x[0] == tid for x in fila_de_publicacion(base)):  # si no, ya subió con una anterior
+                print(f"{tid}: {publicar_tarea(base, cfg, tid, lambda t: print(t, flush=True))}", flush=True)
+        for tid in tareas:
             _publicacion_vista(base, tid)
     return fallos
 
@@ -688,8 +692,8 @@ def fila_de_publicacion(base):
 
 def publicaciones_cortadas(base):
     """Las aceptadas cuyo proceso murió antes de terminar de publicarlas (se cerró la terminal, venció un plazo)."""
-    return [t for t, _, pid in fila_de_publicacion(base)
-            if not turno_unico.vive(pid) and (base.tarea(t) or {}).get("estado") == "aceptada"]
+    return ordenar_por_dependencias(base, [t for t, _, pid in fila_de_publicacion(base) if not turno_unico.vive(pid)
+                                           and (base.tarea(t) or {}).get("estado") == "aceptada"])
 
 
 def _turno_de_publicar(base, cfg, repo, tid, avisar):
@@ -717,11 +721,84 @@ def _turno_de_publicar(base, cfg, repo, tid, avisar):
         time.sleep(1)
 
 
-def publicar_tarea(base, cfg, tid, avisar=None):
-    """Si otra se está publicando, espera su turno y lo dice al instante (`avisar` recibe el texto). Sube una tarea aceptada al remoto si el proyecto lo activó (pruebas, auditoría y visto bueno ya pasaron).
-    Un fallo no se fuerza: queda «sin publicar» con el motivo (pendientes y Para ti) y se reintenta con
-    «flujo.cmd publicar <tarea>». Devuelve una línea."""
-    repo = os.path.abspath(cfg.get("repo") or ".")
+def _tomar_grupo(base, cfg, repo, tid):
+    """[tareas] que se publican con `tid`: las que esperan en la fila sin que nadie las suba, en su orden, hasta «publicar.grupo».
+    Con el turno en la mano. Las que van aparte esperan el suyo, y también las que dependen de una que no va en el grupo."""
+    tope, fila = publicar.tamano_grupo(cfg), fila_de_publicacion(base)
+    elegidas = [tid]
+    if tope > 1 and not publicar.va_aparte(cfg, repo, base.tarea(tid)):
+        esperan = {x[0] for x in fila}
+        for x in ordenar_por_dependencias(base, [x[0] for x in fila if x[0] != tid and not turno_unico.vive(x[2])]):
+            t = base.tarea(x)
+            if len(elegidas) >= tope:
+                break
+            if not t or t["estado"] != "aceptada" or any(d in esperan and d not in elegidas for d in t.get("depende") or []):
+                continue
+            if not publicar.va_aparte(cfg, repo, t):
+                elegidas.append(x)
+                _a_la_fila(base, x, os.getpid())
+        desde = {x[0]: x[1] for x in fila}
+        elegidas = ordenar_por_dependencias(base, sorted(elegidas, key=lambda x: desde.get(x, 0)))
+    return [base.tarea(x) for x in elegidas]
+
+
+def ordenar_por_dependencias(base, ids):
+    """El mismo orden, con cada tarea después de las que necesita."""
+    out = []
+
+    def poner(x, camino=()):
+        if x in out or x in camino:
+            return
+        for d in (base.tarea(x) or {}).get("depende") or []:
+            if d in ids:
+                poner(d, camino + (x,))
+        out.append(x)
+    for x in ids:
+        poner(x)
+    return out
+
+
+def _cerrar_publicacion(base, cfg, repo, rama_base, tid, ok, texto):
+    """Deja anotado cómo terminó y la saca de la fila. Devuelve la línea para quien la pidió."""
+    if ok:
+        base.poner_meta(f"publicada:{tid}", texto)
+        base.borrar_meta(f"publicar_pendiente:{tid}")
+        base.evento("publicado", f"{tid}: {texto}", tid)
+    else:
+        base.poner_meta(f"publicar_pendiente:{tid}", texto)
+        base.evento("bloqueo", f"{tid}: aceptada pero sin publicar ({texto}); «flujo.cmd publicar {tid}» la reintenta", tid)
+        auditoria.escribir(base, base.tarea(tid), repo, rama_base)
+    base.borrar_meta(f"publicar_fila:{tid}")
+    base.borrar_meta(f"publicando:{tid}")
+    if ok:
+        limpiar_remota(base, cfg, tid)
+        from harness.nucleo import ramas
+        return texto + ramas.tras_publicar(base, cfg, repo, tid)
+    return f"sin publicar: {texto}"
+
+
+def pedir_publicacion(base, cfg, tid):
+    """«publicar <tarea>» con el supervisor en marcha: queda en la fila y la sube él. None si no es el caso."""
+    t = base.tarea(tid)
+    if not t or t["estado"] != "aceptada" or not supervisor_atiende(base) or not publicar.lista_para_publicar(
+            cfg, os.path.abspath(cfg.get("repo") or "."))[0] or any(
+            x[0] == tid and turno_unico.vive(x[2]) for x in fila_de_publicacion(base)):
+        return None
+    base.borrar_meta(f"publicar_pendiente:{tid}")
+    base.borrar_meta(f"visto_publicar:{tid}")  # si vuelve a fallar por lo mismo, también se avisa
+    _a_la_fila(base, tid)
+    orden = [x[0] for x in fila_de_publicacion(base)]
+    antes = orden[:orden.index(tid)]
+    return (f"{tid}: en fila para publicar" + (f", detrás de {', '.join(antes)}" if antes else "")
+            + "; la sube el supervisor y no hay que esperarla (si no sube, se avisa)")
+
+
+def publicar_tarea(base, cfg, tid, avisar=None, en_fila=False):
+    """Sube una tarea aceptada al remoto si el proyecto lo activó (pruebas, auditoría y visto bueno ya pasaron), con otras de la
+    fila si «publicar.grupo» lo permite. Si se está publicando otra, espera su turno y lo dice al instante (`avisar` recibe el
+    texto). Un fallo no se fuerza: queda «sin publicar» con el motivo (pendientes y Para ti) y se reintenta con «flujo.cmd
+    publicar <tarea>». Con `en_fila`, solo si sigue en la fila. Devuelve una línea."""
+    repo, avisar = os.path.abspath(cfg.get("repo") or "."), avisar or (lambda texto: None)
     t = base.tarea(tid)
     if not t or t["estado"] != "aceptada":
         return f"{tid} no está aceptada: no se publica"
@@ -729,49 +806,84 @@ def publicar_tarea(base, cfg, tid, avisar=None):
     if not listo:
         return f"sin publicar ({motivo})"
     rama_base = (cfg.get("supervisor") or {}).get("rama_base") or cfg.get("rama_principal") or "main"
-    p = publicar.config_publicar(cfg)
-    en_curso = next((x for x in fila_de_publicacion(base) if x[0] == tid and turno_unico.vive(x[2])
-                     and str(x[2]) != str(os.getpid())), None)
-    if en_curso:
-        return f"{tid} ya se está publicando o espera su turno (proceso {en_curso[2]})"
+    p, yo = publicar.config_publicar(cfg), str(os.getpid())
+    fila = {x[0]: x for x in fila_de_publicacion(base)}
+    if en_fila and tid not in fila:
+        return f"{tid} ya no está en la fila: subió con otras"
+    if tid in fila and turno_unico.vive(fila[tid][2]) and str(fila[tid][2]) != yo:
+        return f"{tid} ya se está publicando o espera su turno (proceso {fila[tid][2]})"
     base.poner_meta(f"publicando:{tid}", time.time())
     _a_la_fila(base, tid, os.getpid())
-    turno, espera = None, False
+    turno, faltan, suya, alguna = None, [tid], "", False
     try:
         turno = _turno_de_publicar(base, cfg, repo, tid, avisar)
-        base.poner_meta(f"publicando:{tid}", time.time())
-        # La auditoría que viaja ya dice «Publicada»: así la del remoto y la de la carpeta del usuario son la misma.
-        base.poner_meta(f"auditada:{tid}", repr(t["actualizada"]))
-        auditoria.escribir(base, t, repo, rama_base, publicada=f"publicada en {p['remoto']}/{p['rama']}")
-        ok, texto = publicar.publicar(cfg, repo, publicar.carpeta_worktrees(cfg, repo), t, publicar.identidad(repo))
-    except publicar.EnPausa as e:  # sigue en la fila, con su lugar: la sube el supervisor al reanudar
-        espera = True
-        auditoria.escribir(base, base.tarea(tid), repo, rama_base)
-        _a_la_fila(base, tid)
+        if not any(x[0] == tid and str(x[2]) == yo for x in fila_de_publicacion(base)):
+            return f"{tid}: la subió otro proceso mientras esperaba"
+        tareas = _tomar_grupo(base, cfg, repo, tid)
+        faltan = [x["id"] for x in tareas]
+        if len(tareas) > 1:
+            base.evento("publicando", f"{', '.join(faltan)}: se unen y se prueban juntas, en una sola corrida", tid)
+        for x in tareas:
+            base.poner_meta(f"publicando:{x['id']}", time.time())
+            # La auditoría que viaja ya dice «Publicada»: así la del remoto y la de la carpeta del usuario son la misma.
+            base.poner_meta(f"auditada:{x['id']}", repr(x["actualizada"]))
+            auditoria.escribir(base, x, repo, rama_base, publicada=f"publicada en {p['remoto']}/{p['rama']}")
+        for x, ok, texto in publicar.publicar_grupo(cfg, repo, publicar.carpeta_worktrees(cfg, repo), tareas,
+                                                    publicar.identidad(repo), lambda m: base.evento("publicando", m, tid)):
+            faltan.remove(x["id"])
+            alguna = alguna or ok
+            linea = _cerrar_publicacion(base, cfg, repo, rama_base, x["id"], ok, texto)
+            if x["id"] == tid:
+                suya = linea
+            else:
+                avisar(f"{x['id']}: {linea}")
+    except publicar.EnPausa as e:  # siguen en la fila, con su lugar: las sube el supervisor al reanudar
         texto = f"en pausa ({str(e)[:120] or 'sin motivo'}): sigue en la fila y se publica sola al reanudar"
-        base.evento("publicando", f"{tid}: {texto}", tid)
-        return texto
-    finally:
+        for x in faltan:
+            auditoria.escribir(base, base.tarea(x), repo, rama_base)
+            _a_la_fila(base, x)
+            base.borrar_meta(f"publicando:{x}")
+            base.evento("publicando", f"{x}: {texto}", x)
+        suya = suya or texto
+    except Exception as e:  # nadie lee la salida de este proceso: que quede dicho
+        for x in faltan:
+            linea = _cerrar_publicacion(base, cfg, repo, rama_base, x, False, f"{type(e).__name__}: {str(e)[:200]}")
+            suya = linea if x == tid else suya
+    finally:  # si lo cortan (Ctrl+C), las que faltan siguen en la fila y las retoma el supervisor
         if turno:
             turno.close()
-        if not espera:
-            base.borrar_meta(f"publicar_fila:{tid}")
-        base.borrar_meta(f"publicando:{tid}")
-    if ok:
-        base.poner_meta(f"publicada:{tid}", texto)
-        base.borrar_meta(f"publicar_pendiente:{tid}")
-        base.evento("publicado", f"{tid}: {texto}", tid)
-        limpiar_remota(base, cfg, tid)
-        if p.get("avanzar_local"):
-            texto += " · " + publicar.avanzar_local(cfg, repo)[1]
-        from harness.nucleo import ramas
-        texto += ramas.tras_publicar(base, cfg, repo, tid)
-    else:
-        base.poner_meta(f"publicar_pendiente:{tid}", texto)
-        base.evento("bloqueo", f"{tid}: aceptada pero sin publicar ({texto}); «flujo.cmd publicar {tid}» la reintenta",
-                    tid)
-        auditoria.escribir(base, base.tarea(tid), repo, rama_base)
-    return texto if ok else f"sin publicar: {texto}"
+    if alguna and p.get("avanzar_local"):
+        suya += " · " + publicar.avanzar_local(cfg, repo)[1]
+    return suya
+
+
+def poner_grupo(base, datos, n=None, motivo="", aparte=None):
+    """Cuántas se publican juntas (lo asigna el orquestador, que sabe cuáles se llevan bien) y qué va siempre aparte."""
+    from harness.nucleo import ajustes
+    from harness.verificacion import verificar
+    if n is not None:
+        ajustes.poner(datos, {"publicar.grupo": n})
+    if aparte is not None:
+        ajustes.poner_lista(datos, "publicar.aparte", aparte)
+    cfg = configuracion.cargar(datos)
+    tope, solas = publicar.tamano_grupo(cfg), publicar.config_publicar(cfg).get("aparte") or []
+    if n is not None or aparte is not None:
+        base.evento("publicando", f"Publicación: {_de_cuantas(tope)}" + (f" ({motivo})" if motivo else ""))
+    fila = fila_de_publicacion(base)
+    suben, esperan = [x[0] for x in fila if turno_unico.vive(x[2])], [x[0] for x in fila if not turno_unico.vive(x[2])]
+    out = [f"Publicación: {_de_cuantas(tope)}. Van solas las que cambian el guion de las pruebas"
+           + (f" o {', '.join(solas)}" if solas else "")]
+    if suben:
+        out.append(f"Subiendo: {', '.join(suben)}")
+    if esperan:
+        corridas, dura = -(-len(esperan) // tope), verificar.duracion_habitual()
+        out.append(f"Esperan {len(esperan)}: {', '.join(esperan)} · {corridas} corrida(s) de pruebas o más"
+                   + (f", de unos {dura:.0f} min cada una" if dura else ""))
+    return "\n".join(out)
+
+
+def _de_cuantas(tope):
+    return "de una en una" if tope == 1 else f"en grupos de hasta {tope}, probados juntos"
 
 
 def correr_sin_interfaz():
@@ -981,6 +1093,10 @@ def main(argv=None):
     td.add_argument("--espera", type=float, help="minutos que puede esperar la más antigua")
     td.add_argument("--al-vaciarse", choices=("si", "no"), help="entregar lo que haya si nada puede seguir")
     td.add_argument("--urgentes", choices=("si", "no"), help="lo bloqueado o sin publicar, al momento")
+    gr = sub.add_parser("grupo", help="cuántas aceptadas se unen, se prueban y se suben juntas (sin nada: lo muestra)")
+    gr.add_argument("n", nargs="?", type=int, help="1 = de una en una")
+    gr.add_argument("motivo", nargs="?", default="", help="por qué ese número; queda en los eventos")
+    gr.add_argument("--aparte", nargs="*", metavar="PATRON", help="las que cambien estos archivos o carpetas van solas (sin nada: ninguno)")
     ro = sub.add_parser("ronda", help="resumen de una ronda («- Ronda: R3» en las tareas): estado, consumo y auditorías")
     ro.add_argument("nombre")
     sub.add_parser("cuota", help="cuota de cada ejecutor: disponible o hasta cuándo no, último corte y consumo de hoy")
@@ -1039,8 +1155,9 @@ def main(argv=None):
             print(registrar_satelite(ui.DATOS, a.valor, a.alias) if a.accion == "registrar"
                   else unirse_como_satelite(ui.DATOS, a.valor, a.nombre, a.carpeta))
         elif a.cmd == "publicar":
-            print(publicar_tarea(base, cfg, a.tarea, lambda t: print(t, flush=True)))
-            if not a.del_supervisor:
+            pedida = None if a.del_supervisor else pedir_publicacion(base, cfg, a.tarea)
+            print(pedida or publicar_tarea(base, cfg, a.tarea, lambda t: print(t, flush=True), en_fila=a.del_supervisor))
+            if not a.del_supervisor and not pedida:
                 _publicacion_vista(base, a.tarea)
         elif a.cmd == "pendientes":
             print(pendientes(base, cfg, ui.DATOS))
@@ -1073,6 +1190,8 @@ def main(argv=None):
             print(relevo.deshacer(base) if a.deshacer else relevo.escribir(base, cfg, ui.DATOS, notas))
         elif a.cmd == "tanda":
             print(poner_tanda(base, ui.DATOS, a.entregas, a.espera, a.al_vaciarse, a.urgentes))
+        elif a.cmd == "grupo":
+            print(poner_grupo(base, ui.DATOS, a.n, a.motivo, a.aparte))
         elif a.cmd == "reintentar":
             prompt = None
             if a.prompt:
@@ -1153,7 +1272,7 @@ def main(argv=None):
     if a.cmd in ("tarea", "entrada", "asignar", "reactivar", "auditoria", "veredicto", "ejecutor-agregar",
                  "ejecutor-quitar", "cli-agregar", "pendientes", "lecciones", "leccion-aprobar", "leccion-descartar",
                  "leccion-recomendar", "clave", "api-agregar", "ordenar-config", "config", "receta", "publicar", "satelite", "cuota", "ronda", "reintentar",
-                 "nota", "archivos", "al-dia", "retener", "soltar", "dependencias", "tanda", "entregas", "relevo", "ramas"):
+                 "nota", "archivos", "al-dia", "retener", "soltar", "dependencias", "tanda", "grupo", "entregas", "relevo", "ramas"):
         return 0
     elif a.cmd == "cola":
         print(listar_cola(base, cfg, a.todas))

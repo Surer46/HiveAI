@@ -3429,7 +3429,9 @@ def prueba_pruebas_cortadas_por_tiempo_no_son_un_fallo():
         g = lambda *a, cwd=repo: subprocess.run(["git", "-C", cwd, *a], capture_output=True, text=True,  # noqa: E731
                                                 encoding="utf-8", errors="replace")
         subprocess.run(["git", "init", "-q", "--bare", "-b", "main", remoto], check=True, capture_output=True)
-        g("-c", "user.name=p", "-c", "user.email=p@p", "commit", "-q", "--allow-empty", "-m", "ajeno")
+        open(os.path.join(repo, "ajeno.txt"), "w").write("x")  # un cambio real: si no, la unión ya estaría probada
+        g("add", "ajeno.txt")
+        g("-c", "user.name=p", "-c", "user.email=p@p", "commit", "-q", "-m", "ajeno")
         g("remote", "add", "origin", remoto)
         g("push", "-q", "origin", "main")
         config(base, lambda c: c.__setitem__("publicar", {"activo": True, "remoto": "origin", "rama": "main"}))
@@ -3467,6 +3469,184 @@ def prueba_pruebas_cortadas_por_tiempo_no_son_un_fallo():
             assert not verificar.cerca_del_limite({"max_min_paso": 20}) and not verificar.cerca_del_limite({})
         finally:
             verificar.ESTADO = antes
+    finally:
+        subprocess.run(["git", "-C", os.path.join(base, "repo"), "worktree", "prune"], capture_output=True)
+        shutil.rmtree(base, ignore_errors=True)
+
+
+def prueba_publicar_en_grupo_une_prueba_y_sube_juntas():
+    """Las uniones de un grupo contra un repositorio de juguete, contando las corridas de pruebas: una para todas; la culpable y
+    la que choca no frenan a las demás; nada sube sin haberse probado tal como quedó."""
+    sys.path.insert(0, RAIZ)
+    from harness.nucleo import publicar
+    d = tempfile.mkdtemp(prefix="flujo-prueba-grupo-")
+    repo, remoto, otro, wts = (os.path.join(d, x) for x in ("repo", "remoto.git", "otro", "wt"))
+    quien = ("-c", "user.name=p", "-c", "user.email=p@p")
+
+    def g(*a, cwd=repo):
+        r = subprocess.run(["git", "-C", cwd, *quien, *a], capture_output=True, text=True, encoding="utf-8", errors="replace")
+        assert r.returncode == 0, (a, r.stdout + r.stderr)
+        return r.stdout.strip()
+
+    def escribir(cwd, archivos):
+        for ruta, texto in archivos.items():
+            os.makedirs(os.path.dirname(os.path.join(cwd, ruta)) or cwd, exist_ok=True)
+            open(os.path.join(cwd, ruta), "w", newline="\n").write(texto)
+        g("add", "-A", cwd=cwd)
+
+    def tarea(tid, archivos, de="origin/main", depende=()):
+        g("checkout", "-q", "-b", f"tarea/{tid}", de)
+        escribir(repo, archivos)
+        g("commit", "-qm", tid)
+        g("checkout", "-q", "main")
+        return {"id": tid, "titulo": tid, "rama": f"tarea/{tid}", "depende": list(depende), "ronda": None}
+    corridas, durante, original = [], [], publicar.verificar_union
+
+    def probar(cfg_, wt, tareas):
+        corridas.append([t["id"] for t in tareas])
+        if durante:
+            durante.pop(0)()
+        probado.append(g("rev-parse", "HEAD", cwd=wt))
+        return not os.path.exists(os.path.join(wt, "malo.py")), "no pasa las pruebas", os.path.exists(os.path.join(wt, "malo.py"))
+    probado = []
+    cfg = {"repo": repo, "verificacion": {"pruebas": ["py", "tests\\suite.py"]},
+           "publicar": {"activo": True, "remoto": "origin", "rama": "main", "incluir_registros": False}}
+
+    def subir(*ts):
+        corridas.clear()
+        avisos.clear()
+        return {t["id"]: (ok, texto) for t, ok, texto in publicar.publicar_grupo(cfg, repo, wts, ts, quien, avisos.append)}
+    avisos = []
+    en_main = lambda: g("log", "--first-parent", "--format=%s", "main", cwd=remoto).splitlines()  # noqa: E731
+    try:
+        os.makedirs(repo)
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", remoto], check=True, capture_output=True)
+        subprocess.run(["git", "init", "-q", "-b", "main", repo], check=True, capture_output=True)
+        escribir(repo, {"base.py": "uno\n", "tests/suite.py": "x\n"})
+        g("commit", "-qm", "base")
+        g("remote", "add", "origin", remoto)
+        g("push", "-q", "-u", "origin", "main")
+        publicar.verificar_union = probar
+        # Todas bien: una corrida, un commit por tarea y en orden; lo que subió es lo que se probó.
+        a, b, c = (tarea(x, {f"{x}.py": x}) for x in ("A1", "A2", "A3"))
+        r = subir(a, b, c)
+        assert all(ok for ok, _ in r.values()) and corridas == [["A1", "A2", "A3"]], (r, corridas)
+        assert en_main()[:3] == ["A3: A3", "A2: A2", "A1: A1"] and g("rev-parse", "main", cwd=remoto) == probado[-1]
+        # Una sola se puede deshacer.
+        g("revert", "-m", "1", "--no-edit", "HEAD~1", cwd=os.path.join(wts, "publicar"))
+        assert not os.path.exists(os.path.join(wts, "publicar", "A2.py")) and os.path.exists(os.path.join(wts, "publicar", "A3.py"))
+        # Una rompe las pruebas: se parte por mitades; suben las otras tres.
+        ts = [tarea("B1", {"B1.py": ""}), tarea("B2", {"B2.py": ""}), tarea("B3", {"malo.py": ""}), tarea("B4", {"B4.py": ""})]
+        r = subir(*ts)
+        assert {k for k, (ok, _) in r.items() if ok} == {"B1", "B2", "B4"} and "no pasa las pruebas" in r["B3"][1], r
+        assert corridas == [["B1", "B2", "B3", "B4"], ["B1", "B2"], ["B3", "B4"], ["B3"], ["B4"]] and len(avisos) == 2, (corridas, avisos)
+        assert "malo.py" not in g("ls-tree", "-r", "--name-only", "main", cwd=remoto)
+        # Dos chocan entre sí: la segunda sale antes de probar; las demás siguen.
+        ts = [tarea("C1", {"base.py": "c1\n"}), tarea("C2", {"base.py": "c2\n"}), tarea("C3", {"C3.py": ""})]
+        r = subir(*ts)
+        assert r["C1"][0] and r["C3"][0] and "conflicto al integrar tarea/C2" in r["C2"][1] and corridas == [["C1", "C3"]], (r, corridas)
+        # Si con la que choca no sube, la otra sí puede.
+        ts = [tarea("D1", {"base.py": "d1\n", "malo.py": ""}, de="origin/main~1"), tarea("D2", {"base.py": "d2\n"}, de="origin/main~1")]
+        r = subir(*ts)
+        assert not r["D1"][0] and r["D2"][0] and corridas == [["D1"], ["D2"]], (r, corridas)
+        # Una nacida de otra que no sube trae su trabajo: espera a la primera.
+        e1 = tarea("E1", {"malo.py": ""}, de="origin/main~1")
+        e2 = tarea("E2", {"E2.py": ""}, de="tarea/E1", depende=["E1"])
+        e3 = tarea("E3", {"E3.py": ""})
+        r = subir(e1, e2, e3)
+        assert r["E3"][0] and not r["E1"][0] and "parte de E1" in r["E2"][1], r
+        # Idéntica a lo que ya se probó: sin repetir. Sola y al día, o dos encadenadas.
+        f1 = tarea("F1", {"F1.py": ""})
+        r = subir(f1)
+        assert r["F1"][0] and corridas == [], (r, corridas)
+        f2 = tarea("F2", {"F2.py": ""})
+        f3 = tarea("F3", {"F3.py": ""}, de="tarea/F2", depende=["F2"])
+        r = subir(f2, f3)
+        assert r["F2"][0] and r["F3"][0] and corridas == [] and en_main()[:2] == ["F3: F3", "F2: F2"], (r, corridas, en_main()[:3])
+        # El remoto cambia mientras se prueba: se une y se prueba otra vez, y no se pisa lo ajeno.
+        subprocess.run(["git", "clone", "-q", remoto, otro], check=True, capture_output=True)
+
+        def ajeno():
+            escribir(otro, {"ajeno.py": "x"})
+            g("commit", "-qm", "ajeno", cwd=otro)
+            g("push", "-q", "origin", "main", cwd=otro)
+        durante.append(ajeno)
+        r = subir(tarea("H1", {"H1.py": ""}), tarea("H2", {"H2.py": ""}))
+        assert all(ok for ok, _ in r.values()) and corridas == [["H1", "H2"]] * 2 and en_main()[:3] == ["H2: H2", "H1: H1", "ajeno"], (r, corridas)
+        assert g("rev-parse", "main", cwd=remoto) == probado[-1]
+        # En pausa a mitad: lo que ya subió queda dicho y el resto no se da por fallado.
+        def pausa():
+            raise publicar.EnPausa("cierre")
+        durante += [lambda: None, pausa]  # I1, ya sola, es idéntica a lo suyo: no se repite
+        dichas = []
+        try:
+            for t, ok, _ in publicar.publicar_grupo(cfg, repo, wts, [tarea("I1", {"I1.py": ""}), tarea("I2", {"malo.py": ""})], quien):
+                dichas.append((t["id"], ok))
+            assert False, "no paró"
+        except publicar.EnPausa:
+            assert dichas == [("I1", True)], dichas
+        # Las que cambian el guion de las pruebas, o lo que diga el proyecto, van solas.
+        assert publicar.va_aparte(cfg, repo, tarea("J1", {"tests/suite.py": "y"}))
+        j2 = tarea("J2", {"port/motor/a.gd": "y", "tests/test_a.py": ""})
+        assert not publicar.va_aparte(cfg, repo, j2)
+        for patron, va in (("port/motor", True), ("port/*.gd", True), ("port/mot", False), ("docs/", False)):
+            cfg["publicar"]["aparte"] = [patron]
+            assert publicar.va_aparte(cfg, repo, j2) is va, patron
+    finally:
+        publicar.verificar_union = original
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def prueba_el_orquestador_asigna_el_grupo():
+    """«grupo N» fija cuántas se publican juntas; el supervisor toma lo que haya en la fila, sin esperar a llenarlo, y solo la
+    culpable vuelve al orquestador. De fábrica, de una en una."""
+    base = copia()
+    try:
+        repo = proyecto_con_limites(base, ["Falso A"], {}, [(x, x, [f"falso/T00{i}.md"]) for i, x in
+                                                             enumerate(("Uno", "Dos", "Tres", "Cuatro", "Cinco"), 1)])
+        remoto = os.path.join(base, "remoto.git")
+        g = lambda *a, cwd=repo: subprocess.run(["git", "-C", cwd, *a], capture_output=True, text=True,  # noqa: E731
+                                                encoding="utf-8", errors="replace").stdout
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", remoto], check=True, capture_output=True)
+        correr(base, "supervisor.py", "correr", timeout=180)
+        g("-c", "user.name=p", "-c", "user.email=p@p", "commit", "-q", "--allow-empty", "-m", "ajeno")
+        g("remote", "add", "origin", remoto)
+        g("push", "-q", "origin", "main")
+        veces, suite = os.path.join(base, "veces.txt"), os.path.join(base, "suite.py")
+        open(suite, "w").write(f"import os, sys\nopen({veces!r}, 'a').write('x')\n"
+                               "malo = os.path.exists('falso/T003.md')\nprint('FAILED tres' if malo else '1 passed')\nsys.exit(malo)\n")
+        config(base, lambda c: (c.__setitem__("publicar", {"activo": True, "remoto": "origin", "rama": "main"}),
+                                c["verificacion"].update(pruebas=[sys.executable, suite], compilar=[], variantes=[])))
+        sys.path.insert(0, RAIZ)
+        from harness.nucleo import comandos
+        from harness.nucleo import db as dbmod
+        d = dbmod.abrir(base)
+        d.poner_meta("supervisor_atiende", time.time())
+        assert "de una en una" in correr(base, "supervisor.py", "grupo")[1]
+        cod, out = correr(base, "supervisor.py", "veredicto", "T001", "T002", "T003", "T004", "acepta", "bien")
+        assert cod == 0 and "«flujo.cmd grupo N»" in correr(base, "supervisor.py", "pendientes")[1], out
+        assert correr(base, "supervisor.py", "grupo", "0")[0] and correr(base, "supervisor.py", "grupo", "99")[0]
+        cod, out = correr(base, "supervisor.py", "grupo", "4", "no tocan lo mismo", "--aparte", "port/nucleo")
+        assert cod == 0 and "grupos de hasta 4" in out and "port/nucleo" in out and "Esperan 4" in out and "1 corrida" in out, out
+        assert "(no tocan lo mismo)" in [e["texto"] for e in d.eventos(0, 500) if e["tipo"] == "publicando"][-1]
+        cod, out = correr(base, "supervisor.py", "correr", timeout=180)
+        assert "T001, T002, T003, T004: se unen y se prueban juntas" in out and "se prueba cada mitad" in out, out[-1500:]
+        assert open(veces).read() == "xxxxx" and not comandos.fila_de_publicacion(d), open(veces).read()
+        log = [x for x in g("log", "--first-parent", "--reverse", "--format=%s", "main", cwd=remoto).splitlines() if x[0] == "T"]
+        assert [x[:4] for x in log if "registros" not in x] == ["T001", "T002", "T004"], log
+        assert [x[:4] for x in log if "registros" in x] == ["T001", "T002", "T004"], log
+        assert d.meta("publicada:T004") and "no pasa las pruebas" in d.meta("publicar_pendiente:T003")
+        # «publicar» también se lo deja al supervisor, y si vuelve a fallar por lo mismo se avisa otra vez.
+        d.poner_meta("visto_publicar:T003", d.meta("publicar_pendiente:T003"))
+        d.poner_meta("supervisor_atiende", time.time())
+        cod, out = correr(base, "supervisor.py", "publicar", "T003")
+        assert "la sube el supervisor" in out and not d.meta("publicar_pendiente:T003"), out
+        correr(base, "supervisor.py", "correr", timeout=120)
+        assert d.meta("publicar_pendiente:T003") and not d.meta("visto_publicar:T003")
+        # Cada una después de las que necesita, aunque se aceptaran al revés.
+        d.actualizar("T001", depende=["T004"])
+        assert comandos.ordenar_por_dependencias(d, ["T001", "T002", "T004"]) == ["T004", "T001", "T002"]
+        d.cerrar()
     finally:
         subprocess.run(["git", "-C", os.path.join(base, "repo"), "worktree", "prune"], capture_output=True)
         shutil.rmtree(base, ignore_errors=True)

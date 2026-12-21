@@ -100,6 +100,8 @@ def _generales(cfg):
               "debajo no se lanza nada nuevo hasta que se libere.", "MB", "no se mira"),
             A("supervisor.duda_detiene", "Parar si el ejecutor dejó una duda", "si_no", True)]),
         ("Publicación (tecla g para el remoto)", [
+            A("publicar.grupo", "Tareas que se publican juntas", "entero", 1, "Hasta cuántas aceptadas se unen y se prueban en una "
+              "sola corrida. Lo asigna el orquestador («flujo.cmd grupo N»). 1: de una en una.", maximo=20),
             A("publicar.avanzar_local", "Avanzar tu rama local al publicar", "si_no", False),
             A("publicar.limpiar_ramas", "Borrar la rama de la tarea al publicarla", "si_no", False, "Solo si quedó entera en lo "
               "publicado. Las viejas: «flujo.cmd ramas --limpiar».")]),
@@ -232,6 +234,13 @@ def poner(datos, cambios):
             if isinstance(v, float) and v == int(v):
                 v = int(v)
         _poner_en(cfg, clave, v)
+    configuracion.guardar_secciones(datos, cfg)
+
+
+def poner_lista(datos, clave, valores):
+    """Guarda una lista de textos (vacía = quitarla)."""
+    cfg = _secciones(datos)
+    _poner_en(cfg, clave, list(valores) or None)
     configuracion.guardar_secciones(datos, cfg)
 
 

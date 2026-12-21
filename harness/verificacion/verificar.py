@@ -134,12 +134,8 @@ def segundos_sin_uso():
 CERCA = 0.8  # parte de max_min_paso desde la que se avisa que las pruebas se acercan al límite
 
 
-def cerca_del_limite(conf):
-    """Aviso si el paso más largo de las últimas verificaciones se acerca a max_min_paso, o "". Al pasarlo se cortan sin que
-    nada haya fallado."""
-    limite = tiempos.tiempo({"verificacion": conf}, TOPE)
-    if not limite:
-        return ""
+def duracion_habitual():
+    """Minutos del paso más largo en las últimas verificaciones (la mediana), o 0 si aún no se sabe."""
     duran = []
     for ruta in sorted(glob.glob(os.path.join(ESTADO, "verificacion-*.json")), key=os.path.getmtime, reverse=True):
         if ruta.endswith(".vivo.json"):
@@ -153,9 +149,15 @@ def cerca_del_limite(conf):
             duran.append(max(seg) / 60)
         if len(duran) == 5:
             break
-    media = sorted(duran)[len(duran) // 2] if len(duran) >= 3 else 0
+    return sorted(duran)[len(duran) // 2] if len(duran) >= 3 else 0
+
+
+def cerca_del_limite(conf):
+    """Aviso si las últimas verificaciones se acercan a max_min_paso, o "". Al pasarlo se cortan sin que nada haya fallado."""
+    limite = tiempos.tiempo({"verificacion": conf}, TOPE)
+    media = duracion_habitual() if limite else 0
     return (f"las pruebas tardan unos {media:.0f} min y se cortan a los {limite:g} ({TOPE}): súbelo, o que tarden menos"
-            if media >= limite * CERCA else "")
+            if media and media >= limite * CERCA else "")
 
 
 class Bateria:

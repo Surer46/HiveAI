@@ -185,6 +185,7 @@ ni espera turnos; solo escribe tareas y resuelve lo que llegue a «Para ti». Ca
 | Corregir los archivos declarados | `flujo.cmd archivos T003 src/a.py docs/`: en una tarea que no esté corriendo |
 | Poner al día tu rama local | `flujo.cmd al-dia`: la avanza hasta lo publicado (`--ff-only`), sin tocar lo que tengas a medias |
 | Cada cuántas entregas se llama al orquestador | `flujo.cmd tanda 3 [--espera 45] [--al-vaciarse si\|no] [--urgentes si\|no]`, o `c` en la interfaz. Sin nada, muestra cómo va. Por omisión, 1: una llamada por entrega. Ver «Entregas en tandas» en `flujo-autonomo.md` |
+| Cuántas aceptadas se publican juntas | `flujo.cmd grupo 4 ["motivo"] [--aparte tests/runner.gd motor/]`, o `c` en la interfaz. Lo asigna el orquestador. Sin nada, muestra el número y la fila. Por omisión, 1. Ver «Publicar en grupos» en flujo-autonomo.md |
 | Veredicto del orquestador | `flujo.cmd veredicto T003 [T004...] acepta "motivo"` (o `corrige`: vuelve a la cola con el motivo como traspaso y al menos dos intentos; o `descarta`). Se escribe en la última sección de la auditoría existente; nunca en un archivo nuevo. Desde la interfaz o la terminal: un `corrige` o un `reintentar` despierta al supervisor de la interfaz si se había detenido con la cola vacía; si no hay interfaz ni `correr`, el comando lo avisa |
 
 El usuario hace lo mismo en la interfaz: `a` agrega, `e` reasigna (en la pestaña del ejecutor o sobre la tarea en

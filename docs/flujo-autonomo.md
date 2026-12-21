@@ -163,13 +163,25 @@ cerrar una ronda, o después de una pausa larga.
   se esperen entre sí; si ya pasó, `cola`, `pendientes` y `revisar` lo dicen.
 - **Por revisar:** una tarea no arranca si pisa archivos con otra que espera el veredicto. Si tiene que partir de ella,
   `- Depende de:`. Solo cuenta lo que las dos declararon en `- Archivos:`.
-- **Publicar, de una en una:** al aceptar una mientras otra sube, queda en fila, lo dice al instante y se publica sola en
+- **Publicar:** una sola publicación a la vez; de fábrica, de una en una (en grupos, más abajo). Al aceptar una mientras otra sube, queda en fila, lo dice al instante y se publica sola en
   su turno.
   - Con el supervisor en marcha, `veredicto … acepta` registra y termina en segundos: la sube él, en otro proceso. No hay que
     esperarla ni dejarla en segundo plano; si no sube, se avisa como urgente.
   - Sin supervisor, la sube la misma orden, que tarda lo que tarden las pruebas. Si la cortan, el supervisor la retoma al abrirse,
     en el lugar que tenía.
   - Con el flujo en pausa sigue en la fila, sin contar como fallo, y se publica al reanudar.
+  - Si la unión queda idéntica a lo que la tarea ya probó en su verificación, no se repiten las pruebas.
+- **Publicar en grupos:** `flujo.cmd grupo 4 "motivo"` une hasta cuatro aceptadas y las prueba en una sola corrida. El número lo
+  asigna el orquestador, que sabe cuáles se llevan bien; sin nada, muestra el actual y cómo va la fila.
+  - Toma lo que haya en la fila al quedar libre, sin esperar a llenar el grupo, en orden de llegada y cada una después de las
+    que necesita.
+  - Cada tarea conserva su commit, así que se puede deshacer una sola. Se prueba el resultado del grupo, no cada paso: después
+    de deshacer una, hay que volver a probar.
+  - La que choca al unirse sale del grupo antes de probar y se intenta después, sin las otras.
+  - Si las pruebas fallan, se parte por la mitad hasta dar con la culpable: solo esa queda sin publicar. Un corte por tiempo o
+    por falta de memoria no es un fallo y no parte el grupo.
+  - Van solas las que cambian el guion de las pruebas (los archivos que nombra `verificacion.pruebas`) y las que cambien algo de
+    `flujo.cmd grupo --aparte <patrón...>`.
 - **Un solo harness por cola:** si ya hay una ventana abierta (o un `correr`), la segunda lo avisa y no arranca.
 
 ## La interfaz
