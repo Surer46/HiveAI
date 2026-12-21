@@ -182,6 +182,19 @@ class AdaptadorClaude(Adaptador):
     edicion = {"Edit", "MultiEdit", "Write", "NotebookEdit"}
     prompt_por_stdin = True
     _vistos = set()  # ids de mensajes ya contados en el consumo parcial (un turno por proceso)
+    _cuenta = None  # (sesión, consumo y segundos de los resultados anteriores, lo parcial desde el último)
+
+    def _sumar(self, sesion, uso, segundos):
+        """El consumo del turno hasta este resultado. Si deja un comando en segundo plano, Claude Code cierra su mensaje, se
+        despierta al terminar el comando y da otro resultado, solo con lo nuevo: el del turno es la suma."""
+        previa, total, seg, parcial = self._cuenta or (sesion, {}, 0, {})
+        if previa != sesion:
+            total, seg = {}, 0
+        if not uso["total_tokens"]:  # un error puede no traer el consumo: cuenta lo que se vio pasar
+            uso = {k: parcial.get(k, 0) for k in uso}
+        total = {k: total.get(k, 0) + v for k, v in uso.items()}
+        self._cuenta = (sesion, total, seg + segundos, {})
+        return total, seg + segundos
 
     def comando(self, exe, prompt, modelo, esfuerzo, conv, conf, ajustes):
         cmd = [exe, "-p", "--output-format", "stream-json", "--verbose", "--permission-mode", "acceptEdits",
@@ -253,8 +266,15 @@ class AdaptadorClaude(Adaptador):
             u, mid = msg.get("usage"), msg.get("id")
             if u and mid and mid not in self._vistos:  # un mensaje llega en varios eventos con el mismo usage
                 self._vistos.add(mid)
+                entrada = (u.get("input_tokens") or 0) + (u.get("cache_creation_input_tokens") or 0)
+                sesion, total, seg, parcial = self._cuenta or (ev.get("session_id", ""), {}, 0, {})
+                for k, v in (("input_tokens", entrada), ("output_tokens", u.get("output_tokens") or 0),
+                             ("cache_read_tokens", u.get("cache_read_input_tokens") or 0),
+                             ("total_tokens", entrada + (u.get("output_tokens") or 0))):
+                    parcial[k] = parcial.get(k, 0) + v
+                self._cuenta = (sesion, total, seg, parcial)
                 out.append({"t": "uso_parcial", "uso": {
-                    "input": (u.get("input_tokens") or 0) + (u.get("cache_creation_input_tokens") or 0),
+                    "input": entrada,
                     "output": u.get("output_tokens") or 0, "cache": {"read": u.get("cache_read_input_tokens") or 0}}})
             for c in content:
                 if c.get("type") == "text" and c.get("text"):
@@ -273,13 +293,14 @@ class AdaptadorClaude(Adaptador):
                    "output_tokens": u.get("output_tokens", 0), "thinking_tokens": 0,
                    "cache_read_tokens": u.get("cache_read_input_tokens", 0)}
             uso["total_tokens"] = uso["input_tokens"] + uso["output_tokens"]
+            uso, segundos = self._sumar(ev.get("session_id", ""), uso, (ev.get("duration_ms") or 0) / 1000)
             ok = ev.get("subtype") == "success" and not ev.get("is_error")
             # Un error de la API (sesión vencida, cuota) llega con subtype «success» e is_error: no es un SUCCESS.
             tipo = str(ev.get("subtype") or "error")
             return [{"t": "fin", "status": "SUCCESS" if ok else ("ERROR" if tipo == "success" else tipo.upper()),
                      "error": "" if ok else str(ev.get("result") or ev.get("subtype") or ""),
                      "respuesta": ev.get("result", "") or "", "uso": uso,
-                     "duracion": (ev.get("duration_ms") or 0) / 1000, "conv": ev.get("session_id", "")}]
+                     "duracion": segundos, "conv": ev.get("session_id", "")}]
         return []
 
 

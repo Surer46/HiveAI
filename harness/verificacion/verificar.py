@@ -27,6 +27,7 @@ Uso:
 """
 import argparse
 import datetime
+import glob
 import json
 import os
 import re
@@ -130,6 +131,33 @@ def segundos_sin_uso():
         return None
 
 
+CERCA = 0.8  # parte de max_min_paso desde la que se avisa que las pruebas se acercan al límite
+
+
+def cerca_del_limite(conf):
+    """Aviso si el paso más largo de las últimas verificaciones se acerca a max_min_paso, o "". Al pasarlo se cortan sin que
+    nada haya fallado."""
+    limite = tiempos.tiempo({"verificacion": conf}, TOPE)
+    if not limite:
+        return ""
+    duran = []
+    for ruta in sorted(glob.glob(os.path.join(ESTADO, "verificacion-*.json")), key=os.path.getmtime, reverse=True):
+        if ruta.endswith(".vivo.json"):
+            continue
+        try:
+            with open(ruta, encoding="utf-8") as f:
+                seg = [p.get("segundos") or 0 for p in json.load(f).get("pasos") or []]
+        except (OSError, ValueError):
+            continue
+        if any(seg):
+            duran.append(max(seg) / 60)
+        if len(duran) == 5:
+            break
+    media = sorted(duran)[len(duran) // 2] if len(duran) >= 3 else 0
+    return (f"las pruebas tardan unos {media:.0f} min y se cortan a los {limite:g} ({TOPE}): súbelo, o que tarden menos"
+            if media >= limite * CERCA else "")
+
+
 class Bateria:
     def __init__(self, nombre, repo, conf, total):
         self.nombre, self.repo, self.conf, self.total = nombre, repo, conf, total
@@ -222,10 +250,12 @@ class Bateria:
         if cortado:
             extra = cortado + (f" · {extra}" if extra else "")
         p = {"paso": clave, "codigo": codigo, "inicio": ini, "fin": ahora(), "resumen": extra,
-             "log": os.path.relpath(log, ui.DATOS), "sin_memoria": memoria.fue_por_memoria(codigo, texto)}
+             "segundos": round(time.time() - t0), "log": os.path.relpath(log, ui.DATOS), "sin_memoria": memoria.fue_por_memoria(codigo, texto)}
         if codigo and exe:
             p["fallas"], p["n_fallas"] = (final_de(texto), 0) if resumen is resumen_compilacion \
                 else fallas_pruebas(texto, self.conf)
+        if cortado and not p["n_fallas"]:  # ninguna prueba dijo que fallara: solo faltó tiempo
+            p["sin_tiempo"] = f"{limite:g} min ({TOPE}) · última línea: {(final_de(texto) or ['sin salida'])[-1][-120:]}"
         self.pasos.append(p)
         col = "ok" if codigo == 0 else "error"
         print(f"{ui.c(col)}{'✔' if codigo == 0 else '✖'}{R} {clave:<34} {ui.c('tenue')}código {codigo} · "
@@ -441,6 +471,8 @@ def main():
     ok = len(bat.pasos) == total and all(p["codigo"] == 0 for p in bat.pasos)
     estado = {"nombre": args.nombre, "repo": repo, "ok": ok, "error": error, "pasos": bat.pasos, "total": total, "sin_turno": bat.sin_turno,
               "detenida": bat.detenida,
+              "sin_tiempo": next((p["sin_tiempo"] for p in bat.pasos if p.get("sin_tiempo")), "")
+              if all(p["codigo"] == 0 or p.get("sin_tiempo") for p in bat.pasos) else "",
               "sin_memoria": any(p.get("sin_memoria") for p in bat.pasos),
               "logs": os.path.relpath(bat.logdir, ui.DATOS), "fin": datetime.datetime.now().isoformat(timespec="seconds")}
     if tras_arreglos is not None:

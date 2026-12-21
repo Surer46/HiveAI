@@ -445,7 +445,10 @@ proyecto (Rust, C#, Java, Python, JavaScript, C++…) y lo escribe en `config.js
 - `max_min_espera`: minutos que se espera el turno (`candado` y `ocupado`); 30 por omisión, 0 = sin límite. Si
   otra verificación toma o suelta el turno, el tiempo empieza de nuevo: solo se rinde si nadie avanza. Al pasar, la
   tarea queda bloqueada diciendo quién lo ocupa, y reintentarla solo la verifica.
-- `max_min_paso`: minutos máximos de cada paso; al pasar, se corta y cuenta como fallo. 0 (por omisión) = sin límite.
+- `max_min_paso`: minutos máximos de cada paso; al pasar, se corta. 0 (por omisión) = sin límite.
+  - Si ninguna prueba había fallado, no cuenta como fallo: se repite una vez, sin gastar intento ni IA. A la segunda, la tarea
+    queda bloqueada (o sin publicar), con el límite y la última línea.
+  - `pendientes` y `revisar` avisan si las últimas verificaciones pasan del 80 % de este límite.
 - Los nombres anteriores (`dirs`, `ctest`, `gui`) se siguen aceptando.
 
 Los comandos son los del propio proyecto. Por ejemplo, solo como referencia: `cargo build` y `cargo test` (Rust);

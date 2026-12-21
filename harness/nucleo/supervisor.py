@@ -101,6 +101,7 @@ def _vineta(texto):
 
 FALLAN_PRUEBAS = "las pruebas del proyecto fallaron"
 SIN_TURNO = "sin turno para verificar: "  # así empieza la nota de una tarea hecha que no se pudo probar
+SIN_TIEMPO = "las pruebas no terminaron a tiempo: "  # se cortaron dos veces sin que ninguna fallara
 DUDA = "DUDA del ejecutor: "  # así empieza la nota de una tarea que se paró por una duda
 ARRANQUE_FALLIDO_S = 20  # un fallo sin consumo ni cambios en menos de esto es de configuración
 
@@ -410,6 +411,29 @@ class Supervisor:
                            max_intentos=(t.get("max_intentos") or self.max_intentos) + 1)
         self._ev("reintento", f"{t['id']}: {que} falló porque la PC se quedó sin memoria; se repite cuando haya, sin gastar "
                               f"intento ({n} de {memoria.VECES})", t["id"], s.nombre)
+        self._liberar(s)
+        return True
+
+    def _cortada_por_tiempo(self, s, limite):
+        """Las pruebas pasaron de su límite sin que ninguna fallara: puede ser la PC cargada, no la tarea. Se repiten una vez
+        sin gastar intento ni IA; si vuelve a pasar, lo decide el orquestador."""
+        tid, clave = s.tarea["id"], f"sin_tiempo:{s.tarea['id']}"
+        if s.cli == "satelite":
+            return False
+        segunda = bool(self.db.meta(clave))
+        self.db.poner_meta(f"solo_verificar:{tid}", "1")
+        cambio = {"asignada": None, "max_intentos": (self.db.tarea(tid).get("max_intentos") or self.max_intentos) + 1}
+        if segunda:
+            self.db.borrar_meta(clave)
+            self.db.actualizar(tid, estado="bloqueada", nota=SIN_TIEMPO + limite, **cambio)
+            self._ev("bloqueo", f"{tid}: {SIN_TIEMPO}{limite}. Pasó dos veces y ninguna prueba falló. Si es lentitud, sube el "
+                                f"límite y «flujo.cmd reintentar {tid}» solo la verifica; si la tarea las dejó colgadas, "
+                                "«veredicto … corrige»", tid, s.nombre)
+        else:
+            self.db.poner_meta(clave, "1")
+            self.db.actualizar(tid, estado="pendiente", **cambio)
+            self._ev("reintento", f"{tid}: las pruebas se cortaron a los {limite}. Ninguna falló: se repiten una vez, sin gastar "
+                                  "intento", tid, s.nombre)
         self._liberar(s)
         return True
 
@@ -1483,6 +1507,8 @@ class Supervisor:
             return
         resumen = self._resumen_verificacion(est, s.verif.returncode)
         self.db.poner_verificacion(s.intento, resumen)
+        if not est.get("sin_tiempo"):
+            self.db.borrar_meta(f"sin_tiempo:{s.tarea['id']}")
         previas = self.db.meta(f"cambios_ej:{s.intento}")
         del_ejecutor = set(json.loads(previas)) if previas else None
         if del_ejecutor is not None:
@@ -1521,6 +1547,8 @@ class Supervisor:
             self._ev("verificado", f"{tid}: pruebas en verde; queda en la rama {s.tarea.get('rama')} para revisión",
                      tid, s.nombre)
             self._liberar(s)
+        elif est.get("sin_tiempo") and not est.get("sin_memoria") and self._cortada_por_tiempo(s, est["sin_tiempo"]):
+            pass
         elif not (est.get("sin_memoria") and self._repetir_por_memoria(s, "la verificación", verificar=True)):
             self._fallo(s, FALLAN_PRUEBAS, con_duda=True)
 

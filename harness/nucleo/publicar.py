@@ -223,7 +223,16 @@ class EnPausa(Exception):
 
 
 def verificar_union(cfg, wt, tarea):
-    """Corre la batería del proyecto sobre la unión en el worktree de publicación. Devuelve (ok, por qué no)."""
+    """Corre la batería del proyecto sobre la unión en el worktree de publicación. Devuelve (ok, por qué no). Si se corta por
+    tiempo sin que nada falle, se repite una vez: con la PC cargada tarda más."""
+    est, por_que = _probar_union(cfg, wt, tarea)
+    if est.get("sin_tiempo"):
+        est, por_que = _probar_union(cfg, wt, tarea)
+    return bool(est.get("ok")), por_que
+
+
+def _probar_union(cfg, wt, tarea):
+    """Una corrida: (su estado, por qué no se puede subir)."""
     nombre = f"publicar-{tarea['id']}".lower()
     final = os.path.join(ui.DATOS, "estado", f"verificacion-{nombre}.json")
     if os.path.exists(final):
@@ -237,14 +246,17 @@ def verificar_union(cfg, wt, tarea):
         with open(final, encoding="utf-8") as f:
             est = json.load(f)
     except (OSError, ValueError):
-        return False, "las pruebas de la unión se cortaron sin dejar resultado: no se sube; reinténtala"
+        return {}, "las pruebas de la unión se cortaron sin dejar resultado: no se sube; reinténtala"
     if est.get("sin_turno"):
-        return False, f"las pruebas de la unión no llegaron a correr ({est['sin_turno'][:200]}): no se sube; reinténtala"
+        return {}, f"las pruebas de la unión no llegaron a correr ({est['sin_turno'][:200]}): no se sube; reinténtala"
     if est.get("detenida"):
         raise EnPausa(est["detenida"])
+    if est.get("sin_tiempo"):
+        return est, (f"las pruebas de la unión no terminaron en {est['sin_tiempo']}. Ninguna falló: no se sube; reinténtala, o "
+                     "sube ese límite")
     malos = [p.get("paso", "?") for p in est.get("pasos") or [] if p.get("codigo") != 0]
     p = config_publicar(cfg)
-    return bool(est.get("ok")), (f"la unión con lo último de {p['remoto']}/{p['rama']} no pasa las pruebas "
+    return est, (f"la unión con lo último de {p['remoto']}/{p['rama']} no pasa las pruebas "
                                  f"({(est.get('error') or ', '.join(malos) or 'sin detalle')[:160]}): no se sube; hace falta "
                                  "una tarea que lo concilie")
 

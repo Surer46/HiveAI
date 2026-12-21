@@ -14,7 +14,7 @@ HERE = rutas.RAIZ  # carpeta del código del harness (donde está flujo.py), com
 # Datos del proyecto (config.json, flujo.db, estado/, logs/, uso-*.csv). Por omisión, junto al código; para otro
 # proyecto, la carpeta que diga la variable FLUJO_DATOS (la prepara «flujo.cmd nuevo-proyecto»).
 DATOS = os.path.abspath(os.environ.get("FLUJO_DATOS") or HERE)
-VERSION = "4.4.3"
+VERSION = "4.4.4"
 # Copia portátil (extraída de un ZIP): lleva el archivo .portatil y crea su configuración sola al primer uso.
 PORTATIL = os.path.exists(os.path.join(HERE, ".portatil"))
 

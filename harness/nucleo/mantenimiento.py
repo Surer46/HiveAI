@@ -179,6 +179,10 @@ def revisar():
               else "sin paso de compilación (bien si el lenguaje no lo necesita)")
         if ver.get("pruebas"):
             linea("ok", f"pruebas automáticas: {' '.join(ver['pruebas'])}")
+            from harness.verificacion import verificar
+            lentas = verificar.cerca_del_limite(ver)
+            if lentas:
+                linea("aviso", lentas)
         else:
             linea("mal", "sin pruebas automáticas (verificacion.pruebas): ninguna tarea se acepta sin ellas; si el "
                          "proyecto aún no tiene, la primera tarea las crea")

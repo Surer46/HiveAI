@@ -17,7 +17,7 @@ from harness.nucleo import auditoria, publicar, tanda, turno_unico
 from harness.nucleo import db as dbmod
 from harness.nucleo import satelites as sat
 from harness.nucleo.lecciones import decidir_leccion, describir, listar_lecciones, recomendar_leccion
-from harness.nucleo.supervisor import DUDA, SIN_TURNO, Supervisor
+from harness.nucleo.supervisor import DUDA, SIN_TIEMPO, SIN_TURNO, Supervisor
 from harness.nucleo.tareas import (aviso_de_tope, encolar, gasto_de_tarea, leer_tarea_md, nombres_ejecutores, pasada_de_tope,
                                    resolver_ejecutor, tope_de_tarea)
 
@@ -58,11 +58,15 @@ def pendientes(base, cfg, datos):
                    + ("se reanudan al quitar la pausa" if ui.pausado(cfg) else "no hay que hacer nada"
                       if supervisor_atiende(base) or any(turno_unico.vive(x[2]) for x in fila) else
                       "pero el supervisor no está corriendo: ábrelo («flujo.cmd») y las sube"))
+    from harness.verificacion import verificar
+    lentas = verificar.cerca_del_limite(ui.verificacion(cfg) or {})
+    if lentas:
+        out.append(f"PRUEBAS CERCA DE SU LÍMITE: {lentas}")
     sin_publicar = base.metas("publicar_pendiente:")
     if sin_publicar:
         out.append(f"SIN PUBLICAR ({len(sin_publicar)}): aceptadas que no subieron; «flujo.cmd publicar <tarea>»")
         for m in sin_publicar:
-            out.append(f"  {m['clave'].split(':', 1)[1]}  ·  {m['valor'][:140]}")
+            out.append(f"  {m['clave'].split(':', 1)[1]}  ·  {m['valor'][:260]}")
     rondas = {}
     for t in base.tareas():
         if t.get("ronda"):
@@ -519,7 +523,7 @@ def reintentar(base, cfg, tid, motivo, quien="orquestador", prompt=None, intento
     hechos = int(base.meta(f"reintentos:{tid}") or 0)
     tope = int(limites.get("reintentos_orquestador", 2) or 0)
     # Contestar una duda o volver a verificar algo que no tuvo turno no es corregir un error propio: no cuenta.
-    respuesta = (t.get("nota") or "").startswith((DUDA, SIN_TURNO))
+    respuesta = (t.get("nota") or "").startswith((DUDA, SIN_TURNO, SIN_TIEMPO))
     if quien == "orquestador" and tope and hechos >= tope and not respuesta:
         raise ValueError(f"{tid} ya se reintentó {hechos} veces por el orquestador (tope "
                          "limites.reintentos_orquestador): ahora decide el usuario (tecla r en la interfaz)")

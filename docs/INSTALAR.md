@@ -465,7 +465,7 @@ omisión.
 | `limites.max_min_comando` | 10 min (0 = sin límite) | Un comando de shell del ejecutor |
 | `limites.max_min_respuesta_api` | 10 min (0 = sin límite) | El silencio de una API antes de repetir la petición (una sola vez) o darla por caída. Súbelo con un modelo local lento |
 | `mecanico.max_min_paso` | 0 (sin límite propio) | Un paso del mecánico; al pasar, la tarea falla con ese motivo |
-| `verificacion.max_min_paso` | 0 (sin límite) | Un paso de la verificación (compilar, pruebas o interfaz). Al pasar, se corta con todo lo que lanzó y cuenta como fallo, con el motivo en el resumen. No incluye la espera del turno ni `arreglos` |
+| `verificacion.max_min_paso` | 0 (sin límite) | Un paso de la verificación (compilar, pruebas o interfaz). Al pasar, se corta con todo lo que lanzó. Si ninguna prueba había fallado, se repite una vez sin gastar intento; a la segunda, lo decide el orquestador. No incluye la espera del turno ni `arreglos` |
 | `verificacion.max_min_espera` | 30 min (0 = sin límite) | Cuánto se espera el turno (el `candado` y los procesos de `ocupado`) antes de verificar. Se atienden por orden de llegada, y el tiempo empieza de nuevo cada vez que la fila avanza. Al pasar, la tarea queda bloqueada, con el número, la hora y el comando de los procesos que ocupan el turno. No cuenta como fallo, y `flujo.cmd reintentar` la verifica sin otro turno de IA. Al publicar, la publicación falla con ese motivo |
 | `verificacion.sin_tocar_s` | 210 s | PC sin uso antes de una prueba de `--sin-tocar` (rige desde la próxima batería) |
 | `publicar.max_s_git` | 180 s | Una orden de git al publicar (súbelo con un repositorio grande o una red lenta) |

@@ -3372,6 +3372,106 @@ def prueba_el_veredicto_no_espera_a_la_publicacion():
         shutil.rmtree(base, ignore_errors=True)
 
 
+def prueba_consumo_de_claude_suma_todos_sus_resultados():
+    """Con un comando en segundo plano, Claude Code da un resultado por cada vez que despierta (SXGPC, T112: se anotaron 3 201
+    tokens de más de 200 000). El del turno es la suma."""
+    sys.path.insert(0, RAIZ)
+    from harness.ejecutores.adaptadores import AdaptadorClaude
+    a = AdaptadorClaude()
+    a._vistos = set()
+
+    def res(entrada, creada, leida, salida, ms, sesion="s", **mas):
+        return a.traducir({"type": "result", "subtype": "success", "result": "x", "session_id": sesion, "duration_ms": ms,
+                           "usage": {"input_tokens": entrada, "cache_creation_input_tokens": creada,
+                                     "cache_read_input_tokens": leida, "output_tokens": salida}, **mas})[0]
+
+    def mensaje(i, salida):
+        a.traducir({"type": "assistant", "session_id": "s", "message": {"id": i, "content": [], "usage": {
+            "input_tokens": 1, "cache_creation_input_tokens": 9, "output_tokens": salida}}})
+    mensaje("m1", 7)
+    f = res(38, 159792, 2495410, 43934, 915472)
+    assert f["uso"]["total_tokens"] == 38 + 159792 + 43934 and round(f["duracion"]) == 915, f
+    mensaje("m2", 5)
+    f = res(6, 1089, 357867, 2106, 14292)
+    assert f["uso"] == {"input_tokens": 160925, "output_tokens": 46040, "thinking_tokens": 0, "cache_read_tokens": 2853277,
+                        "total_tokens": 206965} and round(f["duracion"]) == 930, f
+    mensaje("m3", 20)  # despierta otra vez y acaba en un error sin consumo: cuenta lo que se vio pasar
+    f = res(0, 0, 0, 0, 0, is_error=True)
+    assert f["uso"]["total_tokens"] == 206965 + 30 and f["status"] == "ERROR", f
+    assert res(1, 0, 0, 1, 1000, sesion="otra")["uso"]["total_tokens"] == 2
+
+
+def prueba_pruebas_cortadas_por_tiempo_no_son_un_fallo():
+    """La suite pasó de max_min_paso sin que nada fallara (SXGPC, T104: «no pasa las pruebas»). Se repite una vez sin gastar
+    intento; a la segunda queda bloqueada con el motivo. Si alguna falló, es un fallo como siempre."""
+    base = copia()
+    try:
+        repo = proyecto_con_limites(base, ["Falso A"], {}, [("Uno", "uno", ["falso/T001.md"]), ("Dos", "dos", ["falso/T002.md"])],
+                                    max_intentos=1)
+        veces, lenta = os.path.join(base, "veces.txt"), os.path.join(base, "lenta.py")
+        open(lenta, "w").write(  # las primeras N corridas no terminan; lo que imprimen antes está en dice.txt
+            f"import os, sys, time\nn = len(open({veces!r}).read()) if os.path.exists({veces!r}) else 0\nopen({veces!r}, 'a').write('x')\n"
+            f"print(open({veces + '.dice'!r}).read(), flush=True)\nif n < int(open({veces + '.n'!r}).read()): time.sleep(60)\nprint('1 passed')\n")
+
+        def poner(n, dice="parte 2 en curso"):
+            open(veces, "w").close()
+            open(veces + ".n", "w").write(str(n))
+            open(veces + ".dice", "w").write(dice)
+        config(base, lambda c: c["verificacion"].update(pruebas=[sys.executable, lenta], compilar=[], variantes=[],
+                                                        max_min_paso=0.05))
+        poner(1)
+        cod, out = correr(base, "supervisor.py", "correr", timeout=120)
+        ts = leer_base(base, "SELECT * FROM tareas")
+        assert [t["estado"] for t in ts] == ["por_revisar"] * 2 and "se repiten una vez" in out, (ts, out[-1500:])
+        assert sum((x["total"] or 0) > 0 for x in leer_base(base, "SELECT total FROM intentos")) == 2  # la repetición, sin IA
+        # Al publicar: dos cortes, y el motivo no manda a conciliar nada; con uno solo, sube.
+        remoto = os.path.join(base, "remoto.git")
+        g = lambda *a, cwd=repo: subprocess.run(["git", "-C", cwd, *a], capture_output=True, text=True,  # noqa: E731
+                                                encoding="utf-8", errors="replace")
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", remoto], check=True, capture_output=True)
+        g("-c", "user.name=p", "-c", "user.email=p@p", "commit", "-q", "--allow-empty", "-m", "ajeno")
+        g("remote", "add", "origin", remoto)
+        g("push", "-q", "origin", "main")
+        config(base, lambda c: c.__setitem__("publicar", {"activo": True, "remoto": "origin", "rama": "main"}))
+        poner(2)
+        cod, out = correr(base, "supervisor.py", "veredicto", "T001", "acepta", "bien")
+        assert "no terminaron en 0.05 min" in out and "parte 2 en curso" in out and "concilie" not in out, out
+        poner(1)
+        cod, out = correr(base, "supervisor.py", "publicar", "T001")
+        assert "publicada en origin/main" in out, out
+        # Dos veces seguidas en su propia verificación: la decide el orquestador.
+        poner(2)
+        open(os.path.join(base, "entrada", "c.md"), "w", encoding="utf-8").write("# Tres\n- Archivos: b/\n```text\nFALSO: edita b/x.md\n```\n")
+        correr(base, "supervisor.py", "correr", timeout=120)
+        t = leer_base(base, "SELECT * FROM tareas WHERE id='T003'")[0]
+        assert t["estado"] == "bloqueada" and t["nota"].startswith("las pruebas no terminaron a tiempo: 0.05 min"), t
+        poner(0)
+        correr(base, "supervisor.py", "reintentar", "T003", "la PC estaba cargada")
+        correr(base, "supervisor.py", "correr", timeout=120)
+        assert leer_base(base, "SELECT * FROM tareas WHERE id='T003'")[0]["estado"] == "por_revisar"
+        # Una que falló antes del corte: fallo normal, sin repetirla.
+        poner(9, "FAILED suma")
+        open(os.path.join(base, "entrada", "d.md"), "w", encoding="utf-8").write("# Cuatro\n- Archivos: d/\n```text\nFALSO: edita d/x.md\n```\n")
+        cod, out = correr(base, "supervisor.py", "correr", timeout=180)
+        assert "T004: las pruebas se cortaron" not in out and "las pruebas del proyecto fallaron" in out, out[-1500:]
+        # Aviso antes de que pase: las últimas tardan casi lo que el límite.
+        sys.path.insert(0, RAIZ)
+        from harness.verificacion import verificar
+        estado, antes = os.path.join(base, "medidas"), verificar.ESTADO
+        os.makedirs(estado)
+        for i, seg in enumerate((400, 590, 600, 610)):
+            json.dump({"pasos": [{"segundos": seg}]}, open(os.path.join(estado, f"verificacion-t{i}.json"), "w"))
+        verificar.ESTADO = estado
+        try:
+            assert "tardan unos 10 min y se cortan a los 12" in verificar.cerca_del_limite({"max_min_paso": 12})
+            assert not verificar.cerca_del_limite({"max_min_paso": 20}) and not verificar.cerca_del_limite({})
+        finally:
+            verificar.ESTADO = antes
+    finally:
+        subprocess.run(["git", "-C", os.path.join(base, "repo"), "worktree", "prune"], capture_output=True)
+        shutil.rmtree(base, ignore_errors=True)
+
+
 def prueba_por_revisar_reserva_sus_archivos():
     """Una tarea no arranca si pisa archivos con otra que espera el veredicto; si depende de ella, sí; al decidir, sigue."""
     sys.path.insert(0, RAIZ)
