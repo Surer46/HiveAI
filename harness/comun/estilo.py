@@ -325,9 +325,14 @@ def banner_adaptativo(palabra, columnas, banda=None, cfg=None, margen=4):
     escala = escala_banner(palabra, columnas, margen)
     if escala:
         return banner(palabra, ancho_banner(palabra, escala) + margen, banda, cfg)
+    return [banner_linea(palabra, cfg)]
+
+
+def banner_linea(palabra, cfg=None):
+    """El banner en un solo renglón, con su degradado: para cuando falta alto (un panel bajo y ancho)."""
     _, paleta = datos_banner(palabra, cfg)
     letras = " ".join(palabra.upper())
-    return ["".join(fg(_degradado(paleta, i / max(1, len(letras) - 1)), ch) for i, ch in enumerate(letras)) + R]
+    return "".join(fg(_degradado(paleta, i / max(1, len(letras) - 1)), ch) for i, ch in enumerate(letras)) + R
 
 
 def subtitulo_banner(palabra, cfg=None):

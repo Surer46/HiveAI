@@ -203,7 +203,7 @@ herramienta y el resumen final). La salida completa queda en `logs/`.
 | Para | Cómo |
 |---|---|
 | Que corra comandos | Una tarea con `- Tipo: comando` y los pasos en un bloque ```bash (uno por renglón). Si cambia archivos, se verifica y queda «por revisar»; si no, queda hecha, o «fallida» con el error como resultado |
-| Que una tarea de IA reciba el resultado | `- Depende de: T012`: espera a que termine y recibe el extracto en su prompt (no repite el comando). Si depende de una de IA, parte de su rama y trae también lo publicado después. Si chocan, espera a que la otra se publique |
+| Que una tarea de IA reciba el resultado | `- Depende de: T012`: espera a que termine y recibe el extracto en su prompt (no repite el comando). Si depende de una de IA, parte de su rama y trae también lo publicado después; con varias, trae el trabajo de todas. Cada reintento se pone al día igual. Si chocan con una sin publicar, espera a que se publique |
 | Comparar capturas sin abrirlas todas | `flujo.cmd tira <salida.png> <imágenes...> --recorte X,Y,ANCHO,ALTO [--alto 360] [--etiquetas "antes,después"]`: una imagen chica con la misma zona de cada captura, lado a lado y con su nombre. El prompt apunta a la tira y el ejecutor abre una imagen en vez de varias (necesita Pillow) |
 | Que la IA empiece con datos | `- Contexto: git log -5 --oneline; pytest --co -q` (o nombres de recetas): el mecánico lo corre antes y el resultado llega en el prompt |
 | Secuencias con nombre | `recetas` en `config.json`: `{"limpiar": ["cmake --build build --target clean"]}`; `flujo.cmd receta limpiar` o `- Receta: limpiar` |
@@ -419,6 +419,7 @@ Los aplica el código, no el prompt. Los agentes no los pueden cambiar: `config.
 | Tokens por día, todos juntos | `tokens_por_dia` (sin tope por omisión) | No se lanza nada nuevo hasta mañana; lo que corre termina |
 | Tokens por día de un ejecutor | `tokens_por_dia_ejecutor`: `{"Gemini": 1500000}` | Ese ejecutor queda fuera hasta mañana y sus tareas pasan a otro. Con una API (MECAI) corta también a mitad de la tarea; con una CLI, lo que corre termina |
 | Intentos seguidos sin avance verificado | `intentos_sin_avance` (4) | Pausa y aviso en «Para ti»; `p` reanuda. Si la causa fue un error del orquestador, `flujo.cmd reintentar` la levanta |
+| Dos intentos seguidos que terminan igual | (siempre) | Detenidos por lo mismo (el límite de imágenes, el tiempo máximo…): no se lanza un tercero igual y la tarea pasa al orquestador, para que cambie el encargo. Las pruebas en rojo no cuentan: cada intento recibe qué falló |
 | Reintentos del orquestador | `reintentos_orquestador` (2 por tarea) | `flujo.cmd reintentar` se niega y la decisión pasa al usuario (tecla `r`) |
 | Muestra de imágenes por turno | `imagenes_por_turno` (5; 0 = sin límite) | Se corta el turno; en Claude, un hook niega la lectura de más antes de que ocurra |
 | Aviso antes del tope de una tarea | `aviso_tope_pct` (70; 0 = sin aviso) | Queda en los eventos y en `pendientes`. Si el orquestador recibe tandas con `urgentes`, se le avisa al momento |
@@ -538,7 +539,7 @@ Ejemplo de Sonic XG+ Classic: modelo `sonnet[1m]` (ventana de 1 M) y compactaci�
 
 ## Otra forma: un solo código para varios proyectos
 
-En vez de extraer una copia por proyecto, el código puede vivir en un clon de `Surer46/HarnessSH` y cada proyecto
+En vez de extraer una copia por proyecto, el código puede vivir en un clon de `Surer46/HiveAI` y cada proyecto
 tener solo su carpeta de datos: `flujo.cmd nuevo-proyecto <carpeta de datos> --nombre "..." --repo <repo>` la
 crea con su propio `flujo.cmd`. Así un arreglo al código sirve para todos, y el clon se actualiza solo cuando se
 publica en el repositorio.

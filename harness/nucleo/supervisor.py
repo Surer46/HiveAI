@@ -98,6 +98,7 @@ def _vineta(texto):
     return "- " + str(texto).strip().replace("\n", "\n  ")
 
 
+FALLAN_PRUEBAS = "las pruebas del proyecto fallaron"
 SIN_TURNO = "sin turno para verificar: "  # así empieza la nota de una tarea hecha que no se pudo probar
 DUDA = "DUDA del ejecutor: "  # así empieza la nota de una tarea que se paró por una duda
 ARRANQUE_FALLIDO_S = 20  # un fallo sin consumo ni cambios en menos de esto es de configuración
@@ -613,13 +614,6 @@ class Supervisor:
             self._git(self.repo, "worktree", "add", "-f", "--detach", wt, self.rama_base)
         rama = f"tarea/{tarea['id']}"
         actual = self._git(wt, "rev-parse", "--abbrev-ref", "HEAD", check=False).stdout.strip()
-        if reintento and actual == rama:
-            return wt, rama  # reintento en el mismo worktree: se conserva lo que dejó el intento anterior
-        # tarea nueva, o una que llega de otro ejecutor (emergencia): worktree limpio y la rama de la tarea
-        self._guardar_lo_de_otra(wt, actual)
-        self._git(wt, "reset", "-q", "--hard")
-        self._git(wt, "clean", "-qfd")
-        existe = self._git(wt, "rev-parse", "--verify", "-q", f"refs/heads/{rama}", check=False).returncode == 0
         desde = self.rama_base
         pub = publicar.config_publicar(self.cfg)
         remota = f"{pub['remoto']}/{pub['rama']}"
@@ -628,41 +622,64 @@ class Supervisor:
         if pub["activo"] and self._git(wt, "rev-parse", "--verify", "-q", f"refs/remotes/{remota}",
                                        check=False).returncode == 0:
             desde = remota  # con publicación activa, lo último publicado (el checkout del usuario no se toca)
-        ramas_dep = [d["rama"] for d in (self.db.tarea(x) for x in tarea.get("depende") or [])
-                     if d and d.get("rama") and d["estado"] in ("por_revisar", "aceptada") and d["tipo"] == "ia"]
-        if len(ramas_dep) == 1:  # depende de una tarea de IA: parte de su rama, con sus cambios
-            self._soltar_rama(ramas_dep[0], wt)
-            desde = ramas_dep[0]
+        # Las dependencias de IA cuyo trabajo todavía no está en lo publicado: hay que traerlo de su rama.
+        faltan = [(d["id"], d["rama"]) for d in (self.db.tarea(x) for x in tarea.get("depende") or [])
+                  if d and d.get("rama") and d["estado"] in ("por_revisar", "aceptada") and d["tipo"] == "ia"
+                  and not publicar.contiene(wt, d["rama"], desde)]
+        if reintento and actual == rama:  # reintento en el mismo worktree: se conserva lo que dejó el intento anterior
+            self._al_dia(wt, tarea, rama, desde, faltan, pub, reintento=True)
+            return wt, rama
+        # tarea nueva, o una que llega de otro ejecutor (emergencia): worktree limpio y la rama de la tarea
+        self._guardar_lo_de_otra(wt, actual)
+        self._git(wt, "reset", "-q", "--hard")
+        self._git(wt, "clean", "-qfd")
+        existe = self._git(wt, "rev-parse", "--verify", "-q", f"refs/heads/{rama}", check=False).returncode == 0
+        for _, r in faltan:
+            self._soltar_rama(r, wt)
         if reintento and existe:
             self._soltar_rama(rama, wt)
             self._git(wt, "checkout", "-q", rama)
-        else:
-            self._git(wt, "checkout", "-q", "-B", rama, desde)
-            if len(ramas_dep) == 1:
-                self._unir_lo_publicado(wt, tarea, rama, remota if pub["activo"] else self.rama_base, pub)
+        else:  # nace de la rama de la primera dependencia sin publicar (con sus cambios), o de lo publicado
+            self._git(wt, "checkout", "-q", "-B", rama, faltan[0][1] if faltan else desde)
+            nacio_de, faltan = (faltan[0][0] if faltan else None), faltan[1:]
+            self._al_dia(wt, tarea, rama, desde, faltan, pub, nacio_de=nacio_de)
+            return wt, rama
+        self._al_dia(wt, tarea, rama, desde, faltan, pub, reintento=True)
         return wt, rama
 
-    def _unir_lo_publicado(self, wt, tarea, rama, remota, pub):
-        """Una tarea que nace de la rama de otra trae también lo publicado después de que esa naciera. Un choque que no se
-        resuelve solo se espera: al publicarse la otra, queda resuelto."""
-        if self._git(wt, "rev-parse", "--verify", "-q", remota, check=False).returncode \
-                or publicar.contiene(wt, remota, "HEAD"):
+    def _al_dia(self, wt, tarea, rama, desde, faltan, pub, reintento=False, nacio_de=None):
+        """Antes de cada intento, también de un reintento: la rama de la tarea trae lo publicado después de que naciera y el
+        trabajo de sus dependencias que aún no se publicó (SXGPC T084: tres reintentos sobre una rama vieja, sin el guion que
+        ya estaba publicado). Un choque con una dependencia sin publicar se espera: al publicarse, queda resuelto. Uno con lo
+        publicado, en un reintento, no: es el propio trabajo de la tarea, y se avisa."""
+        otras = [(None, desde)] + [(dep, r) for dep, r in faltan]
+        otras = [(dep, r) for dep, r in otras if self._git(wt, "rev-parse", "--verify", "-q", r, check=False).returncode == 0
+                 and not publicar.contiene(wt, r, "HEAD")]
+        if not otras:
             return
-        r = self._git(wt, *self._identidad(wt), "merge", "-q", "--no-verify", "-m", f"Unión de {remota} en {rama}", remota,
-                      check=False)
-        if r.returncode == 0:
-            return
-        if publicar.resolver_triviales(wt, pub.get("union") or []) is not None and self._git(
-                wt, *self._identidad(wt), "commit", "-q", "--no-verify", "--no-edit", check=False).returncode == 0:
-            return
-        chocan = self._git(wt, "diff", "--name-only", "--diff-filter=U", check=False).stdout.split()
-        self._git(wt, "merge", "--abort", check=False)
-        dep = next(d for d in tarea["depende"] if (self.db.tarea(d) or {}).get("rama") and self.db.tarea(d)["tipo"] == "ia")
-        detalle = f"la rama de {dep} choca con {remota}" + (f" en {', '.join(chocan[:5])}" if chocan else "")
-        if publicar.config_publicar(self.cfg)["activo"] and not self.db.meta(f"publicada:{dep}"):
-            self._git(wt, "checkout", "-q", "--detach", check=False)  # la rama vuelve a crearse cuando le toque
-            raise EsperaPublicacion(dep, detalle)
-        self._ev("bloqueo", f"{tarea['id']}: {detalle}; nace sin lo último publicado", tarea["id"])
+        if self._estado_arbol(wt)[0]:  # lo que dejó el intento anterior sin commit, primero a salvo
+            error = self._commit_provisional(wt, f"WIP {tarea['id']}: avance antes de traer lo nuevo")
+            if error:
+                self._ev("error", f"{tarea['id']}: no se pudo poner al día ({error}); sigue con su rama como estaba", tarea["id"])
+                return
+        for dep, r in otras:
+            if self._unir(wt, rama, r, pub):
+                continue
+            chocan = self._git(wt, "diff", "--name-only", "--diff-filter=U", check=False).stdout.split()
+            self._git(wt, "merge", "--abort", check=False)
+            dep = dep or nacio_de or next((d for d, _ in faltan), None)
+            detalle = (f"la rama de {tarea['id']} choca con {r}" if reintento and not faltan else
+                       f"la rama de {dep or tarea['id']} choca con {r}") + (f" en {', '.join(chocan[:5])}" if chocan else "")
+            if dep and pub["activo"] and not self.db.meta(f"publicada:{dep}"):
+                self._git(wt, "checkout", "-q", "--detach", check=False)  # la rama vuelve a tomarse cuando le toque
+                raise EsperaPublicacion(dep, detalle)
+            self._ev("bloqueo", f"{tarea['id']}: {detalle}; sigue sin eso", tarea["id"])
+
+    def _unir(self, wt, rama, otra, pub):
+        """Une `otra` a la rama del worktree. Un choque trivial (los dos agregaron renglones) se resuelve solo. ¿Quedó unida?"""
+        r = self._git(wt, *self._identidad(wt), "merge", "-q", "--no-verify", "-m", f"Unión de {otra} en {rama}", otra, check=False)
+        return r.returncode == 0 or (publicar.resolver_triviales(wt, pub.get("union") or []) is not None and self._git(
+            wt, *self._identidad(wt), "commit", "-q", "--no-verify", "--no-edit", check=False).returncode == 0)
 
     def _preparar_commit(self, wt, del_ejecutor):
         """Prepara (git add) lo que va en el commit de la tarea: lo seguido y lo que creó el ejecutor. Devuelve qué quedaría
@@ -1477,13 +1494,14 @@ class Supervisor:
                 self._fallo(s, "no se pudo hacer commit en el worktree: " + (r.stderr or r.stdout).strip()[:200])
                 return
             self.db.encargos_atendidos(tid)
+            self.db.borrar_meta(f"ultimo_fallo:{tid}")
             self.db.actualizar(tid, estado="por_revisar", asignada=None)
             self._sin_avance(True)
             self._ev("verificado", f"{tid}: pruebas en verde; queda en la rama {s.tarea.get('rama')} para revisión",
                      tid, s.nombre)
             self._liberar(s)
         elif not (est.get("sin_memoria") and self._repetir_por_memoria(s, "la verificación", verificar=True)):
-            self._fallo(s, "las pruebas del proyecto fallaron", con_duda=True)
+            self._fallo(s, FALLAN_PRUEBAS, con_duda=True)
 
     # ------------------------------------------------------------------------------------------- entrada y cuota
     def _importar_entrada(self):
@@ -1708,6 +1726,22 @@ class Supervisor:
             self._liberar(s)
             return
         self._sin_avance(False)
+        # Dos intentos seguidos detenidos por lo mismo (el límite de imágenes, el tiempo máximo): el tercero haría igual. Las
+        # pruebas en rojo no cuentan: cada intento recibe qué falló y suele avanzar. El error al arrancar tiene su propio freno.
+        igual = re.sub(r"\d+", "#", motivo)[:300]
+        previo = self.db.meta(f"ultimo_fallo:{t['id']}")
+        self.db.poner_meta(f"ultimo_fallo:{t['id']}", igual)
+        # Solo paradas con una causa concreta (el límite de imágenes, el tiempo máximo): un error sin detalle puede ser pasajero.
+        if previo == igual and (motivo.startswith("detenido por ") or "(Detenido:" in motivo) \
+                and (t.get("intentos") or 0) < (t.get("max_intentos") or self.max_intentos):
+            self.db.borrar_meta(f"ultimo_fallo:{t['id']}")
+            self.db.actualizar(t["id"], estado="bloqueada", asignada=None,
+                               nota=f"dos intentos seguidos terminaron igual: {motivo}. Otro igual gastaría lo mismo: cambia el "
+                                    "encargo («reintentar --prompt») o lo que lo frena")
+            self._ev("bloqueo", f"{t['id']}: dos intentos seguidos terminaron igual ({motivo[:160]}); no se lanza un tercero "
+                                "igual, pasa al orquestador", t["id"], s.nombre)
+            self._liberar(s)
+            return
         if (t.get("intentos") or 0) < (t.get("max_intentos") or self.max_intentos):
             self.db.actualizar(t["id"], estado="pendiente", asignada=None)
             self._ev("reintento", f"{t['id']}: {motivo}; vuelve a la cola para otro intento", t["id"], s.nombre)

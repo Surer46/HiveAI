@@ -241,6 +241,8 @@ class Flujo(VerticalScroll):
 
 
 class PanelEjecutor(Vertical):
+    BAJO = 26  # renglones: con menos, el banner va en un renglón y los recuadros sin márgenes
+
     def __init__(self, seguidor, **kw):
         super().__init__(**kw)
         self.seg = seguidor
@@ -256,9 +258,14 @@ class PanelEjecutor(Vertical):
         """El banner se arma para el ancho real del panel (grande, chico o una línea) y se rehace al cambiar."""
         ad = self.seg.ad
         palabra = ad.banner if ad else self.seg.slot.cli.upper()
-        filas = estilo.banner_adaptativo(palabra, ev.size.width)
         sub = estilo.subtitulo_banner(palabra)
-        texto = "\n".join("  " + x for x in filas) + ("\n\n  " + sub if len(filas) > 1 else "\n  " + sub)
+        bajo = ev.size.height < self.BAJO
+        self.set_class(bajo, "bajo")
+        if bajo:  # poco alto: el banner en un renglón, junto a su subtítulo; lo que importa es lo que hace el ejecutor
+            texto = "  " + estilo.banner_linea(palabra) + "   " + sub
+        else:
+            filas = estilo.banner_adaptativo(palabra, ev.size.width)
+            texto = "\n".join("  " + x for x in filas) + ("\n\n  " + sub if len(filas) > 1 else "\n  " + sub)
         self.query_one("#banner-ej", Static).update(ansi(texto))
 
     def refrescar(self):
@@ -329,7 +336,7 @@ class Caja(Static):
 
     def __init__(self, titulo, acento=None, **kw):
         super().__init__(**kw)
-        self.titulo, self.acento = titulo, acento
+        self.titulo, self.acento, self.compacto = titulo, acento, False  # compacto: sin el renglón en blanco
 
     @property
     def ancho(self):
@@ -337,7 +344,7 @@ class Caja(Static):
 
     @property
     def alto(self):
-        return max(1, self.content_region.height - 2)  # menos el título y el renglón en blanco
+        return max(1, self.content_region.height - (1 if self.compacto else 2))  # menos el título y el renglón en blanco
 
     def poner(self, lineas, titulo=None):
         """Título en negrita (y su cuenta en tenue) y el contenido debajo, dentro del panel."""
@@ -345,7 +352,7 @@ class Caja(Static):
         encabezado = f"\033[1m{estilo.pinta(self.acento or 'texto', nombre)}" + (
             estilo.pinta("tenue", "  " + cuenta) if cuenta else "")
         cuerpo = [estilo.recortar(x, self.ancho) for x in lineas[:self.alto]]
-        self.update(ansi("\n".join([encabezado, ""] + cuerpo)))
+        self.update(ansi("\n".join([encabezado] + ([] if self.compacto else [""]) + cuerpo)))
 
 
 def anotar_error(datos, que, e):
@@ -510,8 +517,17 @@ class PanelTablero(Vertical):
             yield ParaTi("Para ti", acento="aviso", id="parati", classes="caja")
         yield Caja("Eventos", id="eventos", classes="caja")
 
+    BAJO = 34  # renglones: con menos, el banner va en un renglón y cada caja se compacta, para que se vea todo
+
     def on_resize(self, ev):
-        """Angosto: «Cola» y «Para ti» una debajo de la otra; ancho: lado a lado."""
+        """Angosto: «Cola» y «Para ti» una debajo de la otra; ancho: lado a lado. Bajo (una terminal ancha y de pocos
+        renglones): banner de un renglón, un renglón por ejecutor y cajas sin márgenes; muy bajo, sin eventos."""
+        bajo = ev.size.height < self.BAJO
+        self.set_class(bajo, "bajo")
+        for c in self.query(Caja):
+            c.compacto = bajo
+        self.query_one("#ejecutores").styles.height = self.n + 1 if bajo else 2 * self.n + 4
+        self.query_one("#eventos").display = ev.size.height >= 20 + (self.n if bajo else 2 * self.n)
         fila = self.query_one("#fila-media")
         apilar = ev.size.width < 90
         fila.styles.layout = "vertical" if apilar else "horizontal"
@@ -1130,7 +1146,18 @@ class FlujoApp(App):
         background: #0B1220 70%; }
     Ayuda #dialogo { max-height: 90%; }
     Ayuda Markdown { background: $panel; }
-    BarraTeclas { height: auto; max-height: 4; background: $panel; padding: 0 1; }
+    BarraTeclas { height: auto; max-height: 6; background: $panel; padding: 0 1; }
+    /* Poco alto: lo que importa cabe, sin márgenes ni banner grande. */
+    PanelTablero.bajo .caja { padding: 0 2; }
+    PanelTablero.bajo #ejecutores, PanelTablero.bajo #fila-media { margin: 0; }
+    PanelTablero.bajo #fila-media { min-height: 3; }
+    PanelTablero.bajo #fila-media > #parati { margin: 0 0 0 1; }
+    PanelTablero.bajo #eventos { height: 5; margin: 0; }
+    PanelTablero.bajo .banner { padding: 0; }
+    PanelEjecutor.bajo .banner-ejecutor { padding: 0; }
+    PanelEjecutor.bajo .cabecera { height: 1; padding: 0 2; margin: 0 1; }
+    PanelEjecutor.bajo .flujo { margin: 0 1; }
+    PanelEjecutor.bajo .vivo { margin: 0 1; padding: 0 2; }
     PanelEjecutores { height: 1fr; }
     #ej-lista { width: 36; height: 100%; margin: 1 0 1 1; padding: 1 1; background: $panel; border-left: tall $acento;
                 overflow-y: auto; }
@@ -1421,15 +1448,22 @@ class FlujoApp(App):
             if datos:
                 tabla.move_cursor(row=min(max(fila, 0), len(datos) - 1))
 
+    PESTANAS = {"p-tablero": ("1 Tablero", "1 Tablero"), "p-cola": ("3 Cola", "3 Cola"),
+                "p-aud": ("4 Auditorías", "4 Audit.")}
+    ANGOSTO = 64  # columnas: con menos, las pestañas usan su nombre corto para que quepan todas
+
     def _etiqueta(self):
         n = sum(1 for x in self.seguidores if x.slot.ocupado)
-        texto = f"2 Ejecutores · {n}/{len(self.seguidores)}"
-        if self._cache.get("tab-ej") != texto:
-            self._cache["tab-ej"] = texto
-            try:
-                self.query_one(TabbedContent).get_tab("p-ej").label = texto
-            except Exception:
-                pass
+        angosto = self.size.width < self.ANGOSTO
+        etiquetas = {k: v[angosto] for k, v in self.PESTANAS.items()}
+        etiquetas["p-ej"] = f"{'2 Ejec.' if angosto else '2 Ejecutores'} · {n}/{len(self.seguidores)}"
+        for k, texto in etiquetas.items():
+            if self._cache.get("tab:" + k) != texto:
+                self._cache["tab:" + k] = texto
+                try:
+                    self.query_one(TabbedContent).get_tab(k).label = texto
+                except Exception:
+                    pass
 
     # ------------------------------------------------------------------------------------------- ejecutores
     def elegir(self, i):
@@ -1543,7 +1577,14 @@ class FlujoApp(App):
         panel = self.query_one(PanelTablero)
         # Banner con el brillo de entrada (una pasada), después fijo.
         ancho = panel.size.width or self.size.width
-        if t < self.banner_hasta or self._cache.get("banner_ancho") != ancho:
+        bajo = panel.has_class("bajo")
+        if bajo:
+            if self._cache.get("banner_ancho") != (ancho, True):
+                self._cache["banner_ancho"] = (ancho, True)
+                panel.query_one("#banner", Static).update(ansi(estilo.recortar(
+                    "  " + estilo.banner_linea("HIVEAI", self.sup.cfg) + "   " + estilo.subtitulo_banner("HIVEAI", self.sup.cfg),
+                    max(10, ancho))))
+        elif t < self.banner_hasta or self._cache.get("banner_ancho") != ancho:
             escala = estilo.escala_banner("HIVEAI", ancho)
             w = estilo.ancho_banner("HIVEAI", escala or 1)
             k = (t - self.t0) / max(0.01, self.banner_hasta - self.t0)
@@ -1581,6 +1622,8 @@ class FlujoApp(App):
             else:
                 izq = f"{estilo.pinta('tenue', '○')} {nombre}  {estilo.pinta('tenue', 'libre')}"
             filas.append(self._a_los_lados(izq, estilo.pinta("tenue", der), w))
+            if cj.compacto:  # un renglón por ejecutor
+                continue
             if s.tarea:
                 sub = f"{s.tarea.get('titulo', '')} · intento {s.tarea.get('intentos') or 1}"
                 if s.worktree:

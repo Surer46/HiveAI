@@ -518,6 +518,7 @@ def reintentar(base, cfg, tid, motivo, quien="orquestador", prompt=None, intento
                 subprocess.run(["git", "-C", wt, "checkout", "-q", "--detach"], capture_output=True)
         subprocess.run(["git", "-C", repo, "branch", "-D", rama], capture_output=True)
         cambio["rama"] = None
+    base.borrar_meta(f"ultimo_fallo:{tid}")  # con lo que se corrigió, el próximo fallo cuenta de nuevo
     if quien == "orquestador":  # su respuesta o su corrección llega aunque la tarea cambie de manos
         base.encargar(tid, motivo, quien)
     base.actualizar(tid, **cambio)

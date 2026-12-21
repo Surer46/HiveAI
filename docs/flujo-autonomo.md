@@ -10,7 +10,7 @@ Para instalarlo o usarlo en otra PC: `INSTALAR.md`, en esta misma carpeta. El ma
 
 ## Dónde está cada cosa
 
-- **Código del harness:** el repositorio de GitHub `Surer46/HarnessSH` (rama `main`). Una copia que sea clon de ese
+- **Código del harness:** el repositorio de GitHub `Surer46/HiveAI` (rama `main`). Una copia que sea clon de ese
   repositorio se actualiza sola cuando se publican cambios: avanza solo si no hay cambios locales y la actualización en
   caliente lo valida antes de aplicarlo. También se distribuye como ZIP portátil (`flujo.cmd empaquetar`). El código
   nunca va en el repositorio de un proyecto.
@@ -320,7 +320,7 @@ Classic, donde un recorte puede esconder la causa. Ahí el ejecutor de IA corre 
 
 Un proyecto a la vez (decisión del usuario): el flujo no corre en dos proyectos al mismo tiempo.
 
-1. **El código:** clonar `Surer46/HarnessSH` (se actualiza solo) o extraer el ZIP dentro del proyecto. Para probar sin
+1. **El código:** clonar `Surer46/HiveAI` (se actualiza solo) o extraer el ZIP dentro del proyecto. Para probar sin
    gastar cuota, `flujo.cmd demo` abre la interfaz con ejecutores falsos.
 2. **Los datos del proyecto:** el primer `flujo.cmd revisar` crea `config.json` (en una copia portátil), o se
    crean con `flujo.cmd nuevo-proyecto <carpeta> --nombre "..." --repo <repo>`.

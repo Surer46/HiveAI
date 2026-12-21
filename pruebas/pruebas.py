@@ -1566,6 +1566,127 @@ asyncio.run(main())
             shutil.rmtree(base, ignore_errors=True)
 
 
+def prueba_reintento_trae_lo_publicado_y_varias_dependencias():
+    """Cada intento parte de una rama al día: un reintento trae lo publicado después de que la tarea naciera, y una tarea con
+    varias dependencias de IA trae el trabajo de todas (SXGPC T084: tres reintentos sobre una rama vieja)."""
+    base = copia()
+    try:
+        sys.path.insert(0, RAIZ)
+        from harness.nucleo import db as dbmod
+        from harness.nucleo.supervisor import Supervisor
+        repo = proyecto_con_limites(base, ["Falso A"], {}, [])
+        git = lambda *a: subprocess.run(["git", "-C", repo, "-c", "user.name=p", "-c", "user.email=p@p", *a],  # noqa: E731
+                                        capture_output=True, text=True, encoding="utf-8")
+        b = dbmod.abrir(base)
+        uno, dos, tres = (b.agregar(x, "x", [f"{x}.dat"]) for x in ("uno", "dos", "tres"))
+        for tid, archivo in ((uno, "a.dat"), (dos, "b.dat")):
+            git("checkout", "-q", "-b", f"tarea/{tid}", "main")
+            open(os.path.join(repo, archivo), "w").write("x\n")
+            git("add", "-A")
+            git("commit", "-qm", tid)
+            b.actualizar(tid, estado="por_revisar", rama=f"tarea/{tid}")
+        git("checkout", "-q", "main")
+        b.actualizar(tres, depende=[uno, dos])
+        sup = Supervisor(datos=base, cfg=json.load(open(os.path.join(base, "config.json"), encoding="utf-8")), base=b)
+        s = sup.slots[0]
+        wt, rama = sup._preparar_worktree(s, b.tarea(tres), False)
+        assert {"a.dat", "b.dat"} <= set(os.listdir(wt)), os.listdir(wt)
+        open(os.path.join(wt, "mio.dat"), "w").write("a medias\n")  # lo que deja un intento sin commit
+        # Después se acepta algo nuevo en main (el guion que faltaba): el reintento lo trae, sin perder lo suyo.
+        open(os.path.join(repo, "guion.py"), "w").write("x\n")
+        git("add", "guion.py")
+        git("commit", "-qm", "guion")
+        b.actualizar(tres, intentos=1)
+        wt, rama = sup._preparar_worktree(s, b.tarea(tres), True)
+        assert {"guion.py", "mio.dat", "a.dat", "b.dat"} <= set(os.listdir(wt)), os.listdir(wt)
+        assert sup._avance(wt, tres)[1], "el avance sin commit tiene que verse como avance"
+        # Otro ejecutor la toma en otro worktree: también al día.
+        open(os.path.join(repo, "otro.py"), "w").write("x\n")
+        git("add", "otro.py")
+        git("commit", "-qm", "otro")
+        sup.slots[0].nombre = "Falso B"
+        wt2, _ = sup._preparar_worktree(sup.slots[0], b.tarea(tres), True)
+        assert wt2 != wt and {"otro.py", "mio.dat"} <= set(os.listdir(wt2)), os.listdir(wt2)
+        b.cerrar()
+    finally:
+        subprocess.run(["git", "-C", os.path.join(base, "repo"), "worktree", "prune"], capture_output=True)
+        shutil.rmtree(base, ignore_errors=True)
+
+
+def prueba_dos_intentos_que_fallan_igual_no_se_repiten():
+    """Dos intentos seguidos detenidos por lo mismo (el límite de imágenes): no se lanza un tercero igual, pasa al orquestador.
+    Las pruebas en rojo sí se reintentan: cada intento recibe qué falló."""
+    base = copia()
+    try:
+        proyecto_con_limites(base, ["Falso A"], {"imagenes_por_turno": 2, "intentos_sin_avance": 0},
+                             [("Mira", "FALSO: imagenes 4", ["falso/"])], max_intentos=4)
+        cod, out = correr(base, "supervisor.py", "correr", timeout=120)
+        t = leer_base(base, "SELECT * FROM tareas")[0]
+        assert t["estado"] == "bloqueada" and t["intentos"] == 2 and "dos intentos seguidos terminaron igual" in t["nota"], (t, out[-1500:])
+        assert "más de 2 imágenes" in t["nota"], t
+        cod, out = correr(base, "supervisor.py", "reintentar", "T001", "ahora con una hoja de contactos")
+        correr(base, "supervisor.py", "correr", timeout=120)
+        t = leer_base(base, "SELECT * FROM tareas")[0]
+        assert t["intentos"] == 4 and "dos intentos seguidos" in t["nota"], t  # tras corregir, otros dos antes de frenar
+    finally:
+        subprocess.run(["git", "-C", os.path.join(base, "repo"), "worktree", "prune"], capture_output=True)
+        shutil.rmtree(base, ignore_errors=True)
+    base = copia()
+    try:
+        proyecto_con_limites(base, ["Falso A"], {"intentos_sin_avance": 0}, [("Rompe", "FALSO: rompe roto.txt", ["roto.txt"])])
+        correr(base, "supervisor.py", "correr", timeout=120)
+        t = leer_base(base, "SELECT * FROM tareas")[0]
+        assert t["intentos"] == 3 and "ya no quedan" not in t["nota"] and "dos intentos" not in t["nota"], t
+    finally:
+        subprocess.run(["git", "-C", os.path.join(base, "repo"), "worktree", "prune"], capture_output=True)
+        shutil.rmtree(base, ignore_errors=True)
+
+
+def prueba_interfaz_en_paneles_bajos_y_angostos():
+    """Una terminal ancha y de pocos renglones (el panel de abajo de un editor) muestra todo: el banner en un renglón y las
+    cajas compactas. Una angosta usa nombres cortos en las pestañas para que quepan, y la barra de teclas no corta ninguna."""
+    base = copia()
+    try:
+        open(os.path.join(base, "pilot.py"), "w", encoding="utf-8").write(r"""
+import asyncio, os, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import flujo
+flujo.preparar_demo(os.path.join(os.path.dirname(os.path.abspath(__file__)), "demo"))
+from harness.interfaz.app import FlujoApp
+async def main():
+    for w, h in ((170, 18), (170, 50), (46, 50)):
+        app = FlujoApp(banner_animado=False, vigilar_codigo=False)
+        async with app.run_test(size=(w, h)) as pilot:
+            await pilot.pause(1.0)
+            app.sup.parar(esperar=True)
+            await pilot.pause(0.5)
+            pt = app.query_one("PanelTablero")
+            visibles = {i: app.query_one(i).region for i in ("#banner", "#ejecutores", "#resumen", "#eventos")}
+            if h == 18:
+                assert pt.has_class("bajo") and visibles["#banner"].height == 1, visibles
+                assert visibles["#ejecutores"].height == len(app.seguidores) + 1 and visibles["#resumen"].height >= 3, visibles
+                assert all(r.bottom <= h for r in visibles.values()), visibles
+            else:
+                assert not pt.has_class("bajo") and visibles["#banner"].height > 2 and visibles["#eventos"].height == 9, visibles
+            tabs = [str(app.query_one("TabbedContent").get_tab(k).label) for k in ("p-tablero", "p-ej", "p-cola", "p-aud")]
+            if w == 46:
+                assert tabs[3] == "4 Audit." and tabs[1].startswith("2 Ejec. ·"), tabs
+                assert sum(len(x) + 2 for x in tabs) <= w, tabs
+            teclas = app.query_one("#teclas")
+            assert len(teclas.zonas) == len(teclas.teclas()[0] + teclas.teclas()[1]), teclas.zonas
+            assert max(z[0] for z in teclas.zonas) < teclas.size.height, (teclas.size, teclas.zonas)
+            await pilot.press("2"); await pilot.pause(0.5)
+            pe = app.query_one("#ej0")
+            assert pe.has_class("bajo") == (h == 18) and (app.query_one("#ej0 #banner-ej").region.height == 1) == (h == 18)
+    print("paneles ok")
+asyncio.run(main())
+""")
+        cod, out = correr(base, "pilot.py", timeout=180)
+        assert cod == 0 and "paneles ok" in out, out[-2500:]
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+
+
 def prueba_ramas_publicadas_se_limpian():
     """«ramas» borra solo las de tareas aceptadas que ya están enteras en lo publicado (con --descartadas, también esas), y
     nunca una abierta en un worktree con cambios ni una de una tarea abierta."""
