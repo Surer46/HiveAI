@@ -3241,6 +3241,137 @@ def prueba_dos_publicaciones_a_la_vez_van_en_fila():
         shutil.rmtree(base, ignore_errors=True)
 
 
+def prueba_candado_de_una_verificacion_muerta():
+    """Una verificación a la que mataron no borra su candado (SXGPC 2026-12-21: 11 horas sin dueño). El siguiente lo retira;
+    uno vivo, uno ajeno al harness o uno cuyas pruebas siguen corriendo se respetan."""
+    sys.path.insert(0, RAIZ)
+    from harness.nucleo import turno_unico
+    from harness.verificacion import fila, verificar
+    base = copia()
+    try:
+        candado = os.path.join(base, "p.lock")
+
+        def dejar(texto, hace=60):
+            open(candado, "w", encoding="utf-8").write(texto)
+            os.utime(candado, (time.time() - hace,) * 2)
+        muerto = subprocess.Popen([sys.executable, "-c", ""])
+        muerto.wait()
+        lista = lambda: [("1", "0", "otro.exe", "00:00", "otro")]  # noqa: E731
+        nuestro = "orquestador 2026-12-21 02:36:17 · publicar-t099 · proceso {}"
+        dejar(nuestro.format(muerto.pid))
+        assert fila.huerfano(candado, lista)
+        assert not fila.huerfano(candado, lambda: [("7", str(muerto.pid), "godot.exe", "00:00", "")])  # sus pruebas siguen
+        vivo = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        try:
+            dejar(nuestro.format(vivo.pid), hace=-5)
+            assert turno_unico.vive(vivo.pid, os.path.getmtime(candado)) and not fila.huerfano(candado, lista)
+            dejar(nuestro.format(vivo.pid), hace=3600)  # Windows reutilizó el número: nació después que el candado
+            assert os.name != "nt" or fila.huerfano(candado, lista)
+        finally:
+            vivo.kill()
+        dejar("otro programa")
+        assert not fila.huerfano(candado, lista)
+        dejar("orquestador 2026-12-21 02:36:17")  # como lo escribía la 4.4.2
+        assert fila.huerfano(candado, lista)
+        assert not fila.huerfano(candado, lambda: [("7", "1", "python.exe", "", "python -m harness.verificacion.verificar t1")])
+        # De punta a punta: la verificación pasa sin esperar a nadie y suelta el turno.
+        proyecto_con_limites(base, ["Falso A"], {}, [("Uno", "uno", ["falso/"])])
+        config(base, lambda c: c["verificacion"].update(candado=candado, max_min_espera=0.2))
+        dejar(nuestro.format(muerto.pid))
+        cod, out = correr(base, "supervisor.py", "correr", timeout=120)
+        t = leer_base(base, "SELECT * FROM tareas")[0]
+        assert t["estado"] == "por_revisar" and not os.path.exists(candado), (t, out[-1500:])
+        # La espera solo se rinde si nadie suelta el turno: mientras la fila avanza, el tiempo empieza de nuevo.
+        bat, t0 = verificar.Bateria.__new__(verificar.Bateria), time.time()
+        bat.conf, bat.detenida, bat.sin_turno, bat.detener_path = {"max_min_espera": 0.05}, "", "", os.path.join(base, "nada")
+        bat.latido = lambda tipo: None
+        dormir, vivo_ = verificar.time.sleep, verificar.tiempos.vivo
+        verificar.tiempos.vivo = lambda clave, valor: valor
+        try:
+            verificar.time.sleep = lambda s: dormir(1)
+            bat.esperar(lambda: "" if time.time() - t0 > 6 else "candado", "Esperando", tope=verificar.ESPERA,
+                        avance=lambda: int(time.time() - t0) // 2)
+            assert not bat.sin_turno, bat.sin_turno
+            bat.esperar(lambda: "candado", "Esperando", tope=verificar.ESPERA, avance=lambda: "igual")
+            assert "no hubo turno" in bat.sin_turno
+        finally:
+            verificar.time.sleep, verificar.tiempos.vivo = dormir, vivo_
+    finally:
+        subprocess.run(["git", "-C", os.path.join(base, "repo"), "worktree", "prune"], capture_output=True)
+        shutil.rmtree(base, ignore_errors=True)
+
+
+def prueba_el_veredicto_no_espera_a_la_publicacion():
+    """Con el supervisor en marcha, «acepta» registra y termina; la sube él en otro proceso. Sin él, una orden con varias
+    registra todas antes de subir la primera, así que cortarla no pierde ninguna. En pausa siguen en la fila."""
+    base = copia()
+    p = None
+    try:
+        repo = proyecto_con_limites(base, ["Falso A"], {}, [(x, x, [f"falso/T00{i}.md"]) for i, x in
+                                                             enumerate(("Uno", "Dos", "Tres", "Cuatro", "Cinco"), 1)])
+        remoto = os.path.join(base, "remoto.git")
+        g = lambda *a, cwd=repo: subprocess.run(["git", "-C", cwd, *a], capture_output=True, text=True,  # noqa: E731
+                                                encoding="utf-8", errors="replace")
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", remoto], check=True, capture_output=True)
+        g("remote", "add", "origin", remoto)
+        g("push", "-q", "origin", "main")
+        cod, out = correr(base, "supervisor.py", "correr", timeout=180)
+        assert len(leer_base(base, "SELECT id FROM tareas WHERE estado='por_revisar'")) == 5, out[-1000:]
+        otro = os.path.join(base, "otro")  # algo ajeno en el remoto: cada unión corre las pruebas, y con T005 fallan
+        subprocess.run(["git", "clone", "-q", remoto, otro], check=True, capture_output=True)
+        open(os.path.join(otro, "ajeno.txt"), "w").write("x\n")
+        g("add", "-A", cwd=otro)
+        g("-c", "user.name=p", "-c", "user.email=p@p", "commit", "-qm", "ajeno", cwd=otro)
+        g("push", "-q", "origin", "main", cwd=otro)
+        lenta = os.path.join(base, "lenta.py")
+        open(lenta, "w").write("import os, sys, time\ntime.sleep(4)\nsys.exit(os.path.exists('falso/T005.md'))\n")
+        config(base, lambda c: (c.__setitem__("publicar", {"activo": True, "remoto": "origin", "rama": "main"}),
+                                c["verificacion"].update(pruebas=[sys.executable, lenta], compilar=[], variantes=[])))
+        sys.path.insert(0, RAIZ)
+        from harness.nucleo import db as dbmod
+        subidas = lambda: g("ls-tree", "-r", "--name-only", "main", cwd=remoto).stdout  # noqa: E731
+        fila = lambda: [r["clave"][-4:] for r in leer_base(base, "SELECT clave FROM meta WHERE clave LIKE 'publicar_fila:%'")]  # noqa: E731
+        d = dbmod.abrir(base)
+        d.poner_meta("supervisor_atiende", time.time())
+        t0 = time.time()
+        cod, out = correr(base, "supervisor.py", "veredicto", "T001", "T002", "acepta", "bien")
+        assert cod == 0 and out.count("la sube el supervisor") == 2 and "detrás de T001" in out, out
+        assert time.time() - t0 < 4 + 10 and "falso/T001.md" not in subidas() and sorted(fila()) == ["T001", "T002"], out
+        assert {t["id"] for t in d.publicandose()} == {"T001", "T002"}  # sus archivos siguen ocupados
+        cod, out = correr(base, "supervisor.py", "correr", timeout=180)
+        assert "falso/T001.md" in subidas() and "falso/T002.md" in subidas() and not fila(), out[-1500:]
+        assert "se había cortado" not in out and out.index("T001: publicada") < out.index("T002: publicada"), out
+        assert not d.meta("supervisor_atiende")  # terminó: un veredicto ya no cuenta con él
+        # Sin supervisor, la orden sube las suyas; si la matan durante la primera, la otra ya quedó aceptada.
+        p = subprocess.Popen(py("supervisor.py", "veredicto", "T003", "T004", "acepta", "bien"), cwd=base, env=ENV,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        limite = time.time() + 30
+        while time.time() < limite and not os.path.exists(os.path.join(base, "estado", "verificacion-publicar-t003.vivo.json")):
+            time.sleep(0.2)
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True)
+        assert d.tarea("T003")["estado"] == d.tarea("T004")["estado"] == "aceptada" and sorted(fila()) == ["T003", "T004"]
+        # En pausa no se prueba ni se sube, y no es un fallo de la tarea.
+        pausa = os.path.join(base, "estado", "PAUSA")
+        open(pausa, "w", encoding="utf-8").write("cierre nocturno")
+        cod, out = correr(base, "supervisor.py", "publicar", "T003")
+        assert "sigue en la fila" in out and not d.meta("publicar_pendiente:T003") and sorted(fila()) == ["T003", "T004"], out
+        assert "al quitar la pausa" in correr(base, "supervisor.py", "pendientes")[1]
+        os.remove(pausa)
+        cod, out = correr(base, "supervisor.py", "correr", timeout=180)
+        assert "falso/T003.md" in subidas() and "falso/T004.md" in subidas() and not fila(), out[-1500:]
+        # Si la que sube el supervisor falla, nadie leyó el motivo: queda por avisar.
+        d.poner_meta("supervisor_atiende", time.time())
+        correr(base, "supervisor.py", "veredicto", "T005", "acepta", "bien")
+        correr(base, "supervisor.py", "correr", timeout=180)
+        assert "no pasa las pruebas" in (d.meta("publicar_pendiente:T005") or "") and not d.meta("visto_publicar:T005")
+        d.cerrar()
+    finally:
+        if p and p.poll() is None:
+            p.kill()
+        subprocess.run(["git", "-C", os.path.join(base, "repo"), "worktree", "prune"], capture_output=True)
+        shutil.rmtree(base, ignore_errors=True)
+
+
 def prueba_por_revisar_reserva_sus_archivos():
     """Una tarea no arranca si pisa archivos con otra que espera el veredicto; si depende de ella, sí; al decidir, sigue."""
     sys.path.insert(0, RAIZ)
@@ -4231,8 +4362,13 @@ def main():
     ui.load_config()  # en una copia portátil recién extraída, crea su config.json
     if not os.path.exists(os.path.join(DATOS, "config.json")):
         sys.exit(f"Sin config.json en {DATOS}: corre las pruebas con el flujo.cmd de un proyecto.")
-    filtro = sys.argv[1] if len(sys.argv) > 1 else ""
-    pruebas = [(n, f) for n, f in globals().items() if n.startswith("prueba_") and filtro in n]
+    args, parte, partes = sys.argv[1:], 1, 1
+    if "--parte" in args:  # «--parte 2/3»: una de cada tres; no comparten nada, así que pueden correr a la vez
+        i = args.index("--parte")
+        parte, partes = map(int, args[i + 1].split("/"))
+        del args[i:i + 2]
+    filtro = args[0] if args else ""
+    pruebas = [(n, f) for n, f in globals().items() if n.startswith("prueba_") and filtro in n][parte - 1::partes]
     fallos = 0
     t0 = time.time()
     for nombre, f in pruebas:

@@ -133,7 +133,8 @@ Con `entregas` mayor que 1, se le llama con lo primero que pase:
 - El hook de fin de turno sigue la misma regla: con la tanda a medias, lo deja terminar.
 - El cambio rige en segundos, también para el despertador que ya está esperando. `flujo.cmd tanda` muestra cómo va («2 de 3
   por revisar»), y la interfaz también.
-- `flujo.cmd veredicto T001 T002 T003 acepta "motivo"` decide varias a la vez; se publican en fila. Solo si el motivo de
+- `flujo.cmd veredicto T001 T002 T003 acepta "motivo"` decide varias a la vez: primero registra todos los veredictos
+  y después se publican en fila. Solo si el motivo de
   verdad es el mismo: cada una se revisa por separado.
 - **Lo que cuesta:** una tarea por revisar reserva sus archivos, así que las que los tocan esperan más. Si la cola tiene muchas
   que dependen entre sí, conviene una tanda corta.
@@ -163,7 +164,12 @@ cerrar una ronda, o después de una pausa larga.
 - **Por revisar:** una tarea no arranca si pisa archivos con otra que espera el veredicto. Si tiene que partir de ella,
   `- Depende de:`. Solo cuenta lo que las dos declararon en `- Archivos:`.
 - **Publicar, de una en una:** al aceptar una mientras otra sube, queda en fila, lo dice al instante y se publica sola en
-  su turno. Si el proceso que la publicaba muere, el supervisor la retoma.
+  su turno.
+  - Con el supervisor en marcha, `veredicto … acepta` registra y termina en segundos: la sube él, en otro proceso. No hay que
+    esperarla ni dejarla en segundo plano; si no sube, se avisa como urgente.
+  - Sin supervisor, la sube la misma orden, que tarda lo que tarden las pruebas. Si la cortan, el supervisor la retoma al abrirse,
+    en el lugar que tenía.
+  - Con el flujo en pausa sigue en la fila, sin contar como fallo, y se publica al reanudar.
 - **Un solo harness por cola:** si ya hay una ventana abierta (o un `correr`), la segunda lo avisa y no arranca.
 
 ## La interfaz
@@ -427,14 +433,17 @@ proyecto (Rust, C#, Java, Python, JavaScript, C++…) y lo escribe en `config.js
   cada una; sin variantes, cada nivel corre una sola vez en la raíz del repo.
 - `{prueba}`, en `interfaz`, se reemplaza por el nombre de cada prueba pedida.
 - `path_extra`: carpetas que se agregan al `PATH` (un toolchain que no está instalado en el sistema).
-- `candado`: archivo de turno para que dos baterías no se pisen; vacío si no hace falta. `ocupado`: procesos que, si
+- `candado`: archivo de turno para que dos baterías no se pisen; vacío si no hace falta. Dice qué
+  verificación y qué proceso lo tomaron: si ese proceso ya no existe, la siguiente lo retira. Uno que escribió otro programa
+  se respeta siempre. `ocupado`: procesos que, si
   corren, indican que otra cosa está probando.
 - `resumen` y `fallas` (opcionales): listas de expresiones regulares, si el corredor de pruebas es propio y no se
   reconoce. `resumen`, los renglones con los totales; `fallas`, los que nombran una prueba que falló.
 - `sin_tocar_s`: segundos sin uso de la PC que esperan las pruebas de `--sin-tocar`.
 - `ocupado_ignora_turnos` (opcional, `true`): no espera por un proceso de `ocupado` que lanzó el turno de otro ejecutor en
   su worktree. Solo si dos a la vez no se estorban (puerto, carpeta de usuario, pantalla).
-- `max_min_espera`: minutos que se espera el turno (`candado` y `ocupado`); 30 por omisión, 0 = sin límite. Al pasar, la
+- `max_min_espera`: minutos que se espera el turno (`candado` y `ocupado`); 30 por omisión, 0 = sin límite. Si
+  otra verificación toma o suelta el turno, el tiempo empieza de nuevo: solo se rinde si nadie avanza. Al pasar, la
   tarea queda bloqueada diciendo quién lo ocupa, y reintentarla solo la verifica.
 - `max_min_paso`: minutos máximos de cada paso; al pasar, se corta y cuenta como fallo. 0 (por omisión) = sin límite.
 - Los nombres anteriores (`dirs`, `ctest`, `gui`) se siguen aceptando.

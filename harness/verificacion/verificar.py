@@ -36,7 +36,7 @@ import sys
 import time
 
 from harness.comun import memoria, tiempos, ui
-from harness.verificacion.fila import Fila
+from harness.verificacion.fila import Fila, huerfano
 
 LOGS = os.path.join(ui.DATOS, "logs")
 ESTADO = os.path.join(ui.DATOS, "estado")
@@ -51,6 +51,12 @@ def ahora():
 
 def ocupado(conf):
     """Motivo por el que no se puede empezar, o "" si el turno está libre."""
+    if conf.get("candado") and huerfano(conf["candado"], procesos):
+        try:
+            os.remove(conf["candado"])
+            print(f"{ui.c('aviso')}Se retiró un candado sin dueño: su verificación ya no existe.{R}", flush=True)
+        except OSError:
+            pass
     if conf.get("candado") and os.path.exists(conf["candado"]):
         try:
             with open(conf["candado"], encoding="utf-8", errors="replace") as f:
@@ -152,15 +158,18 @@ class Bateria:
             json.dump(data, f, ensure_ascii=False)
         ui.reemplazar(tmp, self.vivo, obligatorio=False)  # un latido perdido no detiene la batería
 
-    def esperar(self, motivo_fn, texto, tipo="pensando", tope=""):
+    def esperar(self, motivo_fn, texto, tipo="pensando", tope="", avance=None):
         """Espera mientras motivo_fn() devuelva texto, avisando una vez y latiendo cada pocos segundos. Con `tope` (una
-        clave de tiempos.py) se rinde al pasar ese tiempo y lo deja en self.sin_turno."""
-        avisado, t0 = False, time.time()
+        clave de tiempos.py) se rinde al pasar ese tiempo y lo deja en self.sin_turno. Si `avance()` cambia, la fila se
+        mueve y el tiempo empieza de nuevo: solo se rinde ante un turno que nadie suelta."""
+        avisado, t0, visto = False, time.time(), avance() if avance else None
         limite = tiempos.tiempo({"verificacion": self.conf}, tope) if tope else 0
         while True:
             motivo = motivo_fn()
             if not motivo:
                 return
+            if avance and avance() != visto:
+                visto, t0 = avance(), time.time()
             self.accion = f"{texto}: {motivo}"
             if not avisado:
                 print(f"{ui.c('tenue')}{ahora()}  {texto}: {motivo}{R}", flush=True)
@@ -362,9 +371,17 @@ def main():
         """Por qué todavía no toca, o "" si ya se puede empezar (con el candado a nuestro nombre)."""
         motivo = (fila.antes() if fila else "") or ocupado(conf) or memoria.falta(ui.load_config())
         return motivo or ("candado" if fila and not fila.tomar() else "")
+
+    def avance():
+        """Cambia cuando otra verificación toma o suelta el turno."""
+        try:
+            with open(candado, encoding="utf-8", errors="replace") as f:
+                return f.read()
+        except OSError:
+            return ""
     tras_arreglos = None
     try:
-        bat.esperar(turno, "Esperando turno", tope=ESPERA)
+        bat.esperar(turno, "Esperando turno", tope=ESPERA, avance=avance if fila else None)
         # Arreglos automáticos (formateadores, lint --fix): antes de compilar y probar, para que un detalle de formato
         # no cueste un reintento de IA. Lo que cambien entra en el commit de la tarea. Si uno falla, no tumba la
         # batería (las pruebas dirán si importa).
@@ -423,6 +440,7 @@ def main():
         print(f"{ui.c('aviso')}⏹ Detenida: {bat.detenida}{R}")
     ok = len(bat.pasos) == total and all(p["codigo"] == 0 for p in bat.pasos)
     estado = {"nombre": args.nombre, "repo": repo, "ok": ok, "error": error, "pasos": bat.pasos, "total": total, "sin_turno": bat.sin_turno,
+              "detenida": bat.detenida,
               "sin_memoria": any(p.get("sin_memoria") for p in bat.pasos),
               "logs": os.path.relpath(bat.logdir, ui.DATOS), "fin": datetime.datetime.now().isoformat(timespec="seconds")}
     if tras_arreglos is not None:

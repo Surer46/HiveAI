@@ -466,7 +466,7 @@ omisión.
 | `limites.max_min_respuesta_api` | 10 min (0 = sin límite) | El silencio de una API antes de repetir la petición (una sola vez) o darla por caída. Súbelo con un modelo local lento |
 | `mecanico.max_min_paso` | 0 (sin límite propio) | Un paso del mecánico; al pasar, la tarea falla con ese motivo |
 | `verificacion.max_min_paso` | 0 (sin límite) | Un paso de la verificación (compilar, pruebas o interfaz). Al pasar, se corta con todo lo que lanzó y cuenta como fallo, con el motivo en el resumen. No incluye la espera del turno ni `arreglos` |
-| `verificacion.max_min_espera` | 30 min (0 = sin límite) | Cuánto se espera el turno (el `candado` y los procesos de `ocupado`) antes de verificar. Se atienden por orden de llegada. Al pasar, la tarea queda bloqueada, con el número, la hora y el comando de los procesos que ocupan el turno. No cuenta como fallo, y `flujo.cmd reintentar` la verifica sin otro turno de IA. Al publicar, la publicación falla con ese motivo |
+| `verificacion.max_min_espera` | 30 min (0 = sin límite) | Cuánto se espera el turno (el `candado` y los procesos de `ocupado`) antes de verificar. Se atienden por orden de llegada, y el tiempo empieza de nuevo cada vez que la fila avanza. Al pasar, la tarea queda bloqueada, con el número, la hora y el comando de los procesos que ocupan el turno. No cuenta como fallo, y `flujo.cmd reintentar` la verifica sin otro turno de IA. Al publicar, la publicación falla con ese motivo |
 | `verificacion.sin_tocar_s` | 210 s | PC sin uso antes de una prueba de `--sin-tocar` (rige desde la próxima batería) |
 | `publicar.max_s_git` | 180 s | Una orden de git al publicar (súbelo con un repositorio grande o una red lenta) |
 | `coordinacion.max_s_git` | 120 s | Una orden de git con los satélites |
@@ -531,7 +531,7 @@ Lo que no se actualiza en caliente:
   del proyecto (si el proyecto no tiene, la primera tarea las crea). Lenguaje y herramientas los elige el orquestador según el
   proyecto. Las pruebas que se pisan entre sí van una a la vez, con el candado; las que escriben con el teclado, solo
   con la PC sin tocar (`verificar --sin-tocar`).
-- **Después de cambiar el harness:** `flujo.cmd pruebas`; si se cambió un adaptador, además una corrida real corta con
+- **Después de cambiar el harness:** `flujo.cmd pruebas` (o en partes a la vez, `--parte 1/2` y `--parte 2/2`, si sobra memoria); si se cambió un adaptador, además una corrida real corta con
   `--repo` en una carpeta temporal.
 
 ## Claude Code como ejecutor

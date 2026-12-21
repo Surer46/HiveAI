@@ -238,7 +238,9 @@ class Base:
         ocupados: una tarea nueva nacería sin esos cambios. Una marca de hace más de una hora quedó de un corte."""
         ids = [m["clave"].split(":", 1)[1] for m in self.metas("publicando:")
                if time.time() - float(m["valor"] or 0) < 3600]
-        return [t for t in map(self.tarea, ids) if t]
+        # Las que esperan su turno en la fila (o que se quite la pausa) también, sin importar cuánto lleven.
+        fila = [m["clave"].split(":", 1)[1] for m in self.metas("publicar_fila:")]
+        return [t for t in map(self.tarea, dict.fromkeys(ids + fila)) if t and (t["id"] in ids or t["estado"] == "aceptada")]
 
     def esperan_veredicto(self, t):
         """Las tareas por revisar que cambiaron archivos que esta también declara: hasta el veredicto no se sabe de dónde

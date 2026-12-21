@@ -218,19 +218,35 @@ def _tras_avanzar(cfg, repo):
     return " · «tras_avanzar» terminó bien" if cod == 0 else f" · «tras_avanzar» falló con código {cod} (ver {log})"
 
 
+class EnPausa(Exception):
+    """El flujo está en pausa: la unión no se pudo probar todavía. No es un fallo de la tarea."""
+
+
 def verificar_union(cfg, wt, tarea):
-    """Corre la batería del proyecto sobre la unión en el worktree de publicación. Devuelve (ok, resumen)."""
+    """Corre la batería del proyecto sobre la unión en el worktree de publicación. Devuelve (ok, por qué no)."""
     nombre = f"publicar-{tarea['id']}".lower()
+    final = os.path.join(ui.DATOS, "estado", f"verificacion-{nombre}.json")
+    if os.path.exists(final):
+        os.remove(final)  # el de un intento anterior no dice nada de esta unión
     env = rutas.entorno(FLUJO_DATOS=ui.DATOS, PYTHONIOENCODING="utf-8")
-    subprocess.run(rutas.comando("verificar", nombre, "--repo", wt), cwd=ui.DATOS, env=env, capture_output=True,
-                   stdin=subprocess.DEVNULL)
+    r = subprocess.run(rutas.comando("verificar", nombre, "--repo", wt), cwd=ui.DATOS, env=env, capture_output=True,
+                       stdin=subprocess.DEVNULL)
+    if r.returncode == 3:
+        raise EnPausa(ui.motivo_pausa())
     try:
-        with open(os.path.join(ui.DATOS, "estado", f"verificacion-{nombre}.json"), encoding="utf-8") as f:
+        with open(final, encoding="utf-8") as f:
             est = json.load(f)
     except (OSError, ValueError):
-        return False, "la verificación de la unión no dejó resultado"
+        return False, "las pruebas de la unión se cortaron sin dejar resultado: no se sube; reinténtala"
+    if est.get("sin_turno"):
+        return False, f"las pruebas de la unión no llegaron a correr ({est['sin_turno'][:200]}): no se sube; reinténtala"
+    if est.get("detenida"):
+        raise EnPausa(est["detenida"])
     malos = [p.get("paso", "?") for p in est.get("pasos") or [] if p.get("codigo") != 0]
-    return bool(est.get("ok")), (est.get("error") or (", ".join(malos) if malos else "sin detalle"))
+    p = config_publicar(cfg)
+    return bool(est.get("ok")), (f"la unión con lo último de {p['remoto']}/{p['rama']} no pasa las pruebas "
+                                 f"({(est.get('error') or ', '.join(malos) or 'sin detalle')[:160]}): no se sube; hace falta "
+                                 "una tarea que lo concilie")
 
 
 def contiene(wt, que, donde):
@@ -249,7 +265,8 @@ def perdidas(cfg, repo, publicadas):
 
 
 def publicar(cfg, repo, wt_dir, tarea, identidad=()):
-    """Integra y sube la tarea aceptada. Devuelve (ok, texto). No lanza excepciones por fallos de git: los cuenta.
+    """Integra y sube la tarea aceptada. Devuelve (ok, texto). No lanza excepciones por fallos de git: los cuenta;
+    con el flujo en pausa, EnPausa.
     Usa un worktree único: quien la llama tiene el turno de publicación (comandos.publicar_tarea)."""
     p = config_publicar(cfg)
     ok, motivo = lista_para_publicar(cfg, repo)
@@ -302,8 +319,7 @@ def publicar(cfg, repo, wt_dir, tarea, identidad=()):
             ok_union, resumen = verificar_union(cfg, wt, tarea)
             if not ok_union:
                 _git(wt, "reset", "-q", "--hard", f"{remoto}/{rama}")
-                return False, (f"la unión con lo último de {remoto}/{rama} no pasa las pruebas ({resumen[:160]}): "
-                               "no se sube; hace falta una tarea que lo concilie")
+                return False, resumen
         # Lo que se sube es justo lo que se unió y se probó: si alguien movió el worktree, no se sube nada.
         if _git(wt, "rev-parse", "HEAD")[1] != union:
             return False, "algo cambió el worktree de publicación mientras corrían las pruebas: no se sube; reinténtala"

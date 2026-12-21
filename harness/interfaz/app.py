@@ -1385,6 +1385,7 @@ class FlujoApp(App):
             # Lo que se hace desde la terminal (veredicto corrige, reintentar, reanudar, una tarea en entrada/) también
             # lo despierta, no solo las teclas de la interfaz.
             self._reactivar_cada = time.time()
+            self.sup.db.poner_meta("supervisor_atiende", time.time())  # sin nada en curso, pero lo despierta
             if self.sup.hay_trabajo_nuevo():
                 self.sup.terminado = False
                 self.sup.iniciar()
@@ -1911,7 +1912,7 @@ class FlujoApp(App):
             if not r:
                 return
             if r["decision"] == "acepta" and publicar.lista_para_publicar(self.sup.cfg, self.sup.repo)[0]:
-                self.notify(f"{tarea['id']}: aceptada · publicando en el remoto…")
+                self.notify(f"{tarea['id']}: aceptada · se publica en el remoto…")
 
             def trabajo():  # en otro hilo: publicar (fetch, merge, push) puede tardar unos segundos
                 try:
@@ -2131,6 +2132,7 @@ class FlujoApp(App):
 
     def _cerrado_a_proposito(self):
         self.sup.db.poner_meta("supervisor_cerrado", time.time())  # para no avisar al orquestador de una caída
+        self.sup.db.borrar_meta("supervisor_atiende")
 
     def _esperar_y_salir(self):
         self._cerrado_a_proposito()

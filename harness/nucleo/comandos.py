@@ -54,7 +54,10 @@ def pendientes(base, cfg, datos):
     fila = fila_de_publicacion(base)
     if fila:
         out.append("PUBLICÁNDOSE: " + ", ".join(f"{t} (desde {time.strftime('%H:%M', time.localtime(d))})"
-                                                for t, d, _ in fila) + "; de una en una, no hay que hacer nada")
+                                                for t, d, _ in fila) + "; de una en una, "
+                   + ("se reanudan al quitar la pausa" if ui.pausado(cfg) else "no hay que hacer nada"
+                      if supervisor_atiende(base) or any(turno_unico.vive(x[2]) for x in fila) else
+                      "pero el supervisor no está corriendo: ábrelo («flujo.cmd») y las sube"))
     sin_publicar = base.metas("publicar_pendiente:")
     if sin_publicar:
         out.append(f"SIN PUBLICAR ({len(sin_publicar)}): aceptadas que no subieron; «flujo.cmd publicar <tarea>»")
@@ -356,9 +359,10 @@ def _medida(texto):
     return f"{n} renglón{'es' if n != 1 else ''}, {len(texto.strip())} caracteres".replace("renglónes", "renglones")
 
 
-def dar_veredicto(base, cfg, tid, decision, motivo, quien="orquestador", avisar=None, ejecutor=None):
+def dar_veredicto(base, cfg, tid, decision, motivo, quien="orquestador", avisar=None, ejecutor=None, subir=True):
     """Veredicto sobre una tarea cerrada, escrito en su auditoría existente (nunca en otra). Lo usan
-    «flujo.cmd veredicto» (el orquestador) y la tecla v de la interfaz (el usuario). Devuelve una línea."""
+    «flujo.cmd veredicto» (el orquestador) y la tecla v de la interfaz (el usuario). Devuelve una línea.
+    Al aceptar, si el supervisor corre la sube él. Si no, se sube aquí; con `subir` en falso, solo queda en la fila."""
     t = base.tarea(tid)
     if not t:
         raise ValueError(f"no existe la tarea {tid}")
@@ -390,8 +394,10 @@ def dar_veredicto(base, cfg, tid, decision, motivo, quien="orquestador", avisar=
     base.actualizar(tid, **cambio)
     t = base.tarea(tid)  # la auditoría refleja el estado nuevo; la sección del veredicto se conserva
     base.evento("veredicto", f"{tid}: {auditoria.DECISIONES[decision].lower()} ({quien}) · {motivo}", tid)
-    extra = ""
-    if decision == "acepta":
+    extra, a_la_fila = "", False
+    if decision == "acepta" and publicar.lista_para_publicar(cfg, repo)[0] and (not subir or supervisor_atiende(base)):
+        a_la_fila = True
+    elif decision == "acepta":
         extra = " · " + publicar_tarea(base, cfg, tid, avisar)
     elif decision == "descarta":
         limpiar_remota(base, cfg, tid)
@@ -400,7 +406,23 @@ def dar_veredicto(base, cfg, tid, decision, motivo, quien="orquestador", avisar=
     if decision != "acepta" or not base.meta(f"publicada:{tid}"):  # publicada: la que se subió ya es la definitiva
         path = auditoria.escribir(base, base.tarea(tid), repo, rama_base)
     base.poner_meta(f"auditada:{tid}", repr(base.tarea(tid)["actualizada"]))
+    if a_la_fila:  # lo último: desde aquí la puede tomar otro proceso
+        antes = [x[0] for x in fila_de_publicacion(base) if x[0] != tid]
+        _a_la_fila(base, tid)
+        extra = " · en fila para publicar" + (f", detrás de {', '.join(antes)}" if antes else "") + (
+            "; la sube el supervisor y no hay que esperarla (si no sube, se avisa)" if supervisor_atiende(base) else "")
     return f"{tid}: {auditoria.DECISIONES[decision].lower()} · {os.path.relpath(path, repo)}{extra}"
+
+
+def supervisor_atiende(base):
+    """¿Hay un supervisor (o la interfaz abierta, aunque no tenga nada en curso) que publique lo que quede en la fila?"""
+    return time.time() - float(base.meta("supervisor_atiende") or 0) < 30
+
+
+def _a_la_fila(base, tid, pid=""):
+    """Un lugar en la fila de publicación, el que ya tenía si lo tenía. Sin `pid` no la sube nadie todavía."""
+    desde = next((x[1] for x in fila_de_publicacion(base) if x[0] == tid), time.time())
+    base.poner_meta(f"publicar_fila:{tid}", json.dumps({"desde": desde, "pid": pid}))
 
 
 def _publicacion_vista(base, tid):
@@ -411,8 +433,8 @@ def _publicacion_vista(base, tid):
 
 
 def dar_veredictos(base, cfg, tareas, decision, motivo, ejecutor=None):
-    """El mismo veredicto para una o varias, en orden (las publicaciones van en fila). Un tropiezo con una no detiene a las
-    demás. Imprime una línea por tarea y devuelve los fallos."""
+    """El mismo veredicto para una o varias, en orden. Un tropiezo con una no detiene a las demás. Primero se registran todos
+    y después se publica: si cortan la orden a mitad de una subida, no se pierde ningún veredicto. Imprime una línea por tarea y devuelve los fallos."""
     tareas = list(dict.fromkeys(tareas))
     faltan = [t for t in tareas if not base.tarea(t)]
     if faltan:  # mal escrita: no se hace nada a medias
@@ -421,10 +443,16 @@ def dar_veredictos(base, cfg, tareas, decision, motivo, ejecutor=None):
     for tid in tareas:
         try:
             print(dar_veredicto(base, cfg, tid, decision, motivo, avisar=lambda t: print(t, flush=True),
-                                ejecutor=ejecutor), flush=True)
-            _publicacion_vista(base, tid)
+                                ejecutor=ejecutor, subir=len(tareas) == 1), flush=True)
+            if len(tareas) == 1:
+                _publicacion_vista(base, tid)
         except ValueError as e:
             fallos.append(str(e))
+    if len(tareas) > 1 and not supervisor_atiende(base):
+        fila = {x[0] for x in fila_de_publicacion(base)}
+        for tid in [t for t in tareas if t in fila]:
+            print(f"{tid}: {publicar_tarea(base, cfg, tid, lambda t: print(t, flush=True))}", flush=True)
+            _publicacion_vista(base, tid)
     return fallos
 
 
@@ -698,12 +726,13 @@ def publicar_tarea(base, cfg, tid, avisar=None):
         return f"sin publicar ({motivo})"
     rama_base = (cfg.get("supervisor") or {}).get("rama_base") or cfg.get("rama_principal") or "main"
     p = publicar.config_publicar(cfg)
-    en_curso = next((x for x in fila_de_publicacion(base) if x[0] == tid and turno_unico.vive(x[2])), None)
+    en_curso = next((x for x in fila_de_publicacion(base) if x[0] == tid and turno_unico.vive(x[2])
+                     and str(x[2]) != str(os.getpid())), None)
     if en_curso:
         return f"{tid} ya se está publicando o espera su turno (proceso {en_curso[2]})"
     base.poner_meta(f"publicando:{tid}", time.time())
-    base.poner_meta(f"publicar_fila:{tid}", json.dumps({"desde": time.time(), "pid": os.getpid()}))
-    turno = None
+    _a_la_fila(base, tid, os.getpid())
+    turno, espera = None, False
     try:
         turno = _turno_de_publicar(base, cfg, repo, tid, avisar)
         base.poner_meta(f"publicando:{tid}", time.time())
@@ -711,10 +740,18 @@ def publicar_tarea(base, cfg, tid, avisar=None):
         base.poner_meta(f"auditada:{tid}", repr(t["actualizada"]))
         auditoria.escribir(base, t, repo, rama_base, publicada=f"publicada en {p['remoto']}/{p['rama']}")
         ok, texto = publicar.publicar(cfg, repo, publicar.carpeta_worktrees(cfg, repo), t, publicar.identidad(repo))
+    except publicar.EnPausa as e:  # sigue en la fila, con su lugar: la sube el supervisor al reanudar
+        espera = True
+        auditoria.escribir(base, base.tarea(tid), repo, rama_base)
+        _a_la_fila(base, tid)
+        texto = f"en pausa ({str(e)[:120] or 'sin motivo'}): sigue en la fila y se publica sola al reanudar"
+        base.evento("publicando", f"{tid}: {texto}", tid)
+        return texto
     finally:
         if turno:
             turno.close()
-        base.borrar_meta(f"publicar_fila:{tid}")
+        if not espera:
+            base.borrar_meta(f"publicar_fila:{tid}")
         base.borrar_meta(f"publicando:{tid}")
     if ok:
         base.poner_meta(f"publicada:{tid}", texto)
@@ -777,6 +814,7 @@ def correr_sin_interfaz():
             time.sleep(0.3)
     for e in sup.db.eventos(ultimo):
         imprimir(e)
+    base.borrar_meta("supervisor_atiende")  # ya no hay quien publique: un veredicto sube la suya él mismo
     return 0
 
 
@@ -843,6 +881,7 @@ def main(argv=None):
     st.add_argument("--carpeta", default="", help="unirse: dónde clonar el proyecto (por omisión, junto a los datos)")
     pb = sub.add_parser("publicar", help="sube una tarea aceptada al remoto (si la publicación está activa)")
     pb.add_argument("tarea")
+    pb.add_argument("--del-supervisor", action="store_true", help=argparse.SUPPRESS)  # nadie lee su salida: si falla, se avisa
     sub.add_parser("pendientes", help="lo que necesita al orquestador: por revisar, bloqueadas, cola vacía")
     sub.add_parser("lecciones", help="las lecciones que propusieron los ejecutores y esperan tu decisión")
     la = sub.add_parser("leccion-aprobar", help="aprueba una lección: va en las instrucciones de cada tarea")
@@ -997,7 +1036,8 @@ def main(argv=None):
                   else unirse_como_satelite(ui.DATOS, a.valor, a.nombre, a.carpeta))
         elif a.cmd == "publicar":
             print(publicar_tarea(base, cfg, a.tarea, lambda t: print(t, flush=True)))
-            _publicacion_vista(base, a.tarea)
+            if not a.del_supervisor:
+                _publicacion_vista(base, a.tarea)
         elif a.cmd == "pendientes":
             print(pendientes(base, cfg, ui.DATOS))
         elif a.cmd == "lecciones":

@@ -167,8 +167,10 @@ def revisar():
             linea("ok" if os.path.isdir(os.path.expandvars(d)) else "mal", f"toolchain: {d}")
         candado = ver.get("candado", "")
         if candado and os.path.exists(candado):
+            from harness.verificacion import fila, verificar
             edad = (time.time() - os.path.getmtime(candado)) / 60
-            linea("aviso", f"candado ocupado desde hace {edad:.0f} min: {candado}")
+            linea("aviso", f"candado ocupado desde hace {edad:.0f} min: {candado}" + (
+                " (sin dueño: la próxima verificación lo retira)" if fila.huerfano(candado, verificar.procesos) else ""))
         elif candado:
             linea("ok" if os.path.isdir(os.path.dirname(candado)) else "mal", f"candado libre: {candado}")
         else:

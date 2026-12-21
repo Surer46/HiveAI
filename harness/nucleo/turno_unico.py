@@ -45,8 +45,9 @@ def tomar(datos):
     return None
 
 
-def vive(pid):
-    """¿Sigue corriendo ese proceso?"""
+def vive(pid, desde=None):
+    """¿Sigue corriendo ese proceso? Con `desde` (una hora en la que ya existía), uno nacido después no es él: Windows
+    reutiliza los números."""
     try:
         pid = int(pid)
     except (TypeError, ValueError):
@@ -67,12 +68,19 @@ def vive(pid):
     k.OpenProcess.restype = wintypes.HANDLE
     k.GetExitCodeProcess.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
     k.CloseHandle.argtypes = (wintypes.HANDLE,)
+    k.GetProcessTimes.argtypes = (wintypes.HANDLE,) + (ctypes.POINTER(wintypes.FILETIME),) * 4
     h = k.OpenProcess(0x1000, False, pid)  # solo consultar
     if not h:
         return ctypes.GetLastError() == 5  # existe, pero es de otro usuario
     codigo = wintypes.DWORD()
     try:
-        return bool(k.GetExitCodeProcess(h, ctypes.byref(codigo))) and codigo.value == 259  # 259: todavía corre
+        if not k.GetExitCodeProcess(h, ctypes.byref(codigo)) or codigo.value != 259:  # 259: todavía corre
+            return False
+        t = [wintypes.FILETIME() for _ in range(4)]
+        if desde and k.GetProcessTimes(h, *map(ctypes.byref, t)):
+            nacio = ((t[0].dwHighDateTime << 32) + t[0].dwLowDateTime) / 1e7 - 11644473600  # de 1601 a 1970
+            return nacio <= desde + 2
+        return True
     finally:
         k.CloseHandle(h)
 

@@ -219,7 +219,7 @@ class Supervisor:
         self.lock = threading.RLock()
         self.terminado = False
         self.motivo_fin = ""
-        self._ult_publicar, self._hilo_publicar = 0.0, None
+        self._ult_publicar, self._proc_publicar, self._cortes_publicar = 0.0, None, {}
         self._hilo = None
         self._parar = threading.Event()
         self.estado_dir = os.path.join(self.datos, "estado")
@@ -286,31 +286,50 @@ class Supervisor:
         self.db.poner_meta("pausa_motivo", motivo)
         self._ev("pausa", f"En pausa: {motivo}. Lo que está en curso termina; no se lanza nada nuevo.")
 
-    def _retomar_publicaciones(self):
-        """Una aceptada cuyo «veredicto» murió antes de terminar de subirla se publica aquí, en otro hilo (corre pruebas)."""
-        if time.time() - self._ult_publicar < 5 or (self._hilo_publicar and self._hilo_publicar.is_alive()):
+    def _publicaciones_por_subir(self):
+        """Las aceptadas que esperan en la fila sin un proceso que las suba. En pausa no: sus pruebas no arrancarían."""
+        from harness.nucleo import comandos
+        return [] if ui.pausado(self.cfg) else comandos.publicaciones_cortadas(self.db)
+
+    def _publicar_fila(self):
+        """Sube la primera de la fila en su propio proceso (corre pruebas: minutos). Aparte, no la corta ni el plazo de la
+        terminal que dio el veredicto ni un reinicio en caliente."""
+        if time.time() - self._ult_publicar < 2 or (self._proc_publicar and self._proc_publicar.poll() is None):
             return
         self._ult_publicar = time.time()
-        from harness.nucleo import comandos
-        cortadas = comandos.publicaciones_cortadas(self.db)
-        if not cortadas:
+        por_subir = self._publicaciones_por_subir()
+        if not por_subir:
             return
+        from harness.nucleo import comandos
+        tid = por_subir[0]
+        cortada = next((x[2] for x in comandos.fila_de_publicacion(self.db) if x[0] == tid), "")
+        veces = self._cortes_publicar[tid] = self._cortes_publicar.get(tid, 0) + bool(cortada)
+        if veces > 3:
+            texto = "su publicación se cortó varias veces sin terminar"
+            self.db.poner_meta(f"publicar_pendiente:{tid}", texto)
+            self.db.borrar_meta(f"publicar_fila:{tid}")
+            self.db.borrar_meta(f"publicando:{tid}")
+            self._cortes_publicar.pop(tid)
+            self._ev("bloqueo", f"{tid}: aceptada pero sin publicar ({texto}); «flujo.cmd publicar {tid}» la reintenta", tid)
+            return
+        self._ev("publicando", f"{tid}: " + ("su publicación se había cortado; se retoma" if cortada else "publicando"), tid)
+        flags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+        self._proc_publicar = subprocess.Popen(
+            rutas.comando("supervisor", "publicar", tid, "--del-supervisor"), cwd=self.datos,
+            env=rutas.entorno(FLUJO_DATOS=self.datos, PYTHONIOENCODING="utf-8"), stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=flags)
+        # Desde ya a nombre de ese proceso: si no llega ni a arrancar, cuenta como un corte.
+        self.db.x("UPDATE meta SET valor=json_set(valor, '$.pid', ?) WHERE clave=?",
+                  (self._proc_publicar.pid, f"publicar_fila:{tid}"))
 
-        def trabajo():
-            for tid in cortadas:
-                self._ev("publicando", f"{tid}: su publicación se había cortado; se retoma", tid)
-                try:
-                    comandos.publicar_tarea(self.db, self.cfg, tid)
-                except Exception as e:
-                    self._ev("error", f"{tid}: no se pudo retomar su publicación ({type(e).__name__}: {e})", tid)
-        self._hilo_publicar = threading.Thread(target=trabajo, daemon=True)
-        self._hilo_publicar.start()
+    def _publicando(self):
+        """¿Hay una subiendo, o por subir? Hasta entonces «correr» no termina."""
+        return bool(self._proc_publicar and self._proc_publicar.poll() is None) or bool(self._publicaciones_por_subir())
 
     def hay_trabajo_nuevo(self):
         """Con el supervisor detenido (cola vacía o pausa): ¿apareció algo que lanzar? Una tarea en cola (un veredicto
         «corrige» o un «reintentar» desde la terminal), un .md en entrada/, y sin pausa ni tope del día."""
-        from harness.nucleo import comandos
-        if comandos.publicaciones_cortadas(self.db):
+        if self._publicaciones_por_subir():
             return True
         if self.pausado or self.tope_dia_alcanzado():
             return False
@@ -535,6 +554,7 @@ class Supervisor:
             if time.time() - self._ult_latido >= 5:  # para el orquestador: «el supervisor está corriendo»
                 self._ult_latido = time.time()
                 self.db.poner_meta("supervisor_latido", self._ult_latido)
+                self.db.poner_meta("supervisor_atiende", self._ult_latido)  # sube lo que un veredicto deje en la fila
             self._importar_entrada()
             self._atender_pedidos()
             self._auditar()
@@ -551,7 +571,7 @@ class Supervisor:
                     self._vigilar_verificacion(s)
             self._revisar_topes_del_dia()
             self._tareas_de_ejecutores_sin_cuota()
-            self._retomar_publicaciones()
+            self._publicar_fila()
             if not self.pausado and not self.tope_dia_alcanzado():
                 for s in self.slots:
                     if not s.ocupado and not self.db.sin_cuota(s.nombre) and not self._sin_memoria():
@@ -574,7 +594,7 @@ class Supervisor:
                         elif t:
                             self._lanzar(s, t)
             if self.detener_si_vacio and not self.ocupados() and not self.esperar_tareas \
-                    and not (self._hilo_publicar and self._hilo_publicar.is_alive()):
+                    and not self._publicando():
                 pendientes = self.db.tareas("pendiente")
                 if not pendientes and self.rol == "satelite":
                     self._reportar_satelite()  # lo último que terminó, antes de detenerse
