@@ -339,7 +339,19 @@ class Caja(Static):
 
     def __init__(self, titulo, acento=None, **kw):
         super().__init__(**kw)
-        self.titulo, self.acento, self.compacto = titulo, acento, False  # compacto: sin el renglón en blanco
+        self.titulo, self.acento, self._compacto = titulo, acento, False
+
+    @property
+    def compacto(self):  # sin el renglón en blanco
+        return self._compacto or self.has_class("apretada")
+
+    @compacto.setter
+    def compacto(self, v):
+        self._compacto = v
+
+    def on_resize(self, ev):
+        """Con menos de seis renglones de alto, los márgenes de adentro no dejaban lugar para el contenido: se quitan."""
+        self.set_class(self.outer_size.height < 6, "apretada")
 
     @property
     def ancho(self):
@@ -1203,6 +1215,7 @@ class FlujoApp(App):
             border-left: tall $apagado; }
     PanelTablero { height: 1fr; padding: 0 1; }
     .caja { background: $panel; border-left: tall $acento; padding: 1 2; }
+    .caja.apretada { padding: 0 2; }
     #ejecutores { margin: 1 0 0 0; }
     #fila-media { height: 1fr; min-height: 8; margin: 1 0 0 0; }
     #fila-media > .caja { height: 100%; }
@@ -1756,7 +1769,8 @@ class FlujoApp(App):
         elif not bloq:
             pt = []
         else:
-            cabe = caja.alto if len(bloq) <= caja.alto else caja.alto - 1
+            alto = caja.alto - (1 if n_lec else 0)  # el primer renglón es el de las lecciones
+            cabe = alto if len(bloq) <= alto else max(0, alto - 1)
             pt = []
             for x in bloq[:cabe]:
                 nota = (x.get("nota") or "").splitlines()[0] if x.get("nota") else ""

@@ -4212,6 +4212,49 @@ asyncio.run(main())
         shutil.rmtree(base, ignore_errors=True)
 
 
+def prueba_para_ti_se_ve_en_ventanas_angostas():
+    """Con la barra de teclas en tres renglones, «Cola» y «Para ti» quedaban sin lugar para su contenido: una lección no se veía."""
+    base = copia()
+    try:
+        open(os.path.join(base, "pilot.py"), "w", encoding="utf-8").write(r"""
+import asyncio, os, sys, time
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import flujo
+D = flujo.preparar_demo(os.path.join(os.path.dirname(os.path.abspath(__file__)), "demo"))
+from harness.interfaz.app import FlujoApp, PanelTablero
+async def main():
+    app = FlujoApp(banner_animado=False, vigilar_codigo=False)
+    async with app.run_test(size=(140, 44)) as pilot:
+        await pilot.pause(0.5)
+        panel = app.query_one(PanelTablero)
+        panel.n = 7  # como un proyecto con siete ejecutores
+        mal = []
+        for w, h in ((50, 52), (50, 56), (50, 50), (50, 46), (50, 42), (60, 60), (80, 48), (50, 36), (50, 30), (140, 44), (140, 38), (140, 28)):
+            await pilot.resize_terminal(w, h); await pilot.pause(0.3)
+            app._cache["lecciones"] = 2
+            app._cache["tareas"] = [{"id": f"T{i}", "titulo": "x", "estado": "bloqueada", "nota": ""} for i in range(9)]
+            app._tablero(time.time())
+            for i, texto in (("#parati", "2 lección(es)"), ("#resumen", "Estado")):
+                caja = app.query_one(i)
+                r = caja.content_region
+                visto = [str(x) for x in str(caja.render()).split("\n")][:r.height]
+                if not any(texto in x for x in visto) or r.bottom > h:
+                    mal.append((w, h, i, r.height, visto))
+                if i == "#parati" and r.height > 2 and "T8" not in visto[-1] and "más" not in visto[-1]:
+                    mal.append((w, h, "no dice cuántas faltan", visto))
+            print(w, h, [(i, app.query_one(i).region.height, app.query_one(i).region.bottom) for i in ("#resumen", "#parati", "#eventos")],
+                  app.query_one("BarraTeclas").region, file=sys.__stdout__)
+        print("MAL " + repr(mal) if mal else "BIEN", file=sys.__stdout__, flush=True)
+        os._exit(0)
+asyncio.run(main())
+""")
+        r = subprocess.run([sys.executable, "pilot.py"], cwd=base, env=ENV, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           timeout=120)
+        assert "BIEN" in r.stdout, (r.stdout + r.stderr)[-3500:]
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+
+
 def prueba_por_revisar_reserva_sus_archivos():
     """Una tarea no arranca si pisa archivos con otra que espera el veredicto; si depende de ella, sí; al decidir, sigue."""
     sys.path.insert(0, RAIZ)
