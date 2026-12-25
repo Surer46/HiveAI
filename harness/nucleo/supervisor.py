@@ -340,12 +340,16 @@ class Supervisor:
         return bool([t for t in self.db.tareas("pendiente") if t["id"] not in quietas] or glob.glob(os.path.join(self.entrada, "*.md")))
 
     def reanudar(self):
-        self.db.poner_meta("pausa", "0")
-        self.db.poner_meta("racha_sin_avance", 0)
+        """Quita cualquiera de las pausas. Devuelve por qué no va a seguir (el horario nocturno), o ""."""
+        ui.quitar_pausa(self.db)
+        aviso = ui.aviso_de_cierre(self.cfg)
+        if aviso:
+            return aviso
         self._ev("pausa", "Reanudado")
         if self.terminado:  # se había detenido por la pausa: vuelve a andar
             self.terminado = False
             self.iniciar()
+        return ""
 
     # ------------------------------------------------------------------------------------------- topes
     def consumo_tarea(self, tid):
@@ -672,7 +676,7 @@ class Supervisor:
                     # muestra y «p» lo reanuda; «correr» termina y avisa).
                     self._auditar()
                     self.terminado = True
-                    self.motivo_fin = (f"En pausa ({self.db.meta('pausa_motivo') or 'sin motivo'}): "
+                    self.motivo_fin = (f"En pausa ({ui.motivo_de_pausa(self.cfg, self.db)}): "
                                        f"{len(pendientes)} tarea(s) esperan" if self.pausado else
                                        f"Tope diario alcanzado: {len(pendientes)} tarea(s) esperan a mañana")
                     self._ev("supervisor", self.motivo_fin)

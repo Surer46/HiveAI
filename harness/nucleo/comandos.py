@@ -120,7 +120,15 @@ def pendientes(base, cfg, datos):
         out.append("COLA VACÍA: planea las siguientes tareas (entrada/*.md)")
     elif not out:
         out.append(f"Nada para ti: {len(activas)} tarea(s) en curso o en cola.")
-    return "\n".join(out)
+    return "\n".join(en_pausa(base, cfg) + out)
+
+
+def en_pausa(base, cfg):
+    """El renglón que dice que nada sale y por qué, o nada."""
+    motivo = ui.motivo_de_pausa(cfg, base)
+    aviso = ui.aviso_de_cierre(cfg)
+    return [f"EN PAUSA ({motivo}): no sale nada nuevo. " + (aviso[0].upper() + aviso[1:] if aviso else
+            "Cuando el usuario diga que se retoma: «flujo.cmd reanudar»")] if motivo else []
 
 
 def estado_cuota(base, cfg):
@@ -769,7 +777,7 @@ def listar_cola(base, cfg, todas=False):
            + ("  ·  sin terminar de publicar" if x["estado"] == "aceptada" and x["id"] in subiendo else "") for x in abiertas]
     if len(tareas) > len(abiertas):
         out.append(f"{len(tareas) - len(abiertas)} cerrada(s) más: «flujo.cmd cola --todas»")
-    return "\n".join(out) or "Cola vacía."
+    return "\n".join(en_pausa(base, cfg) + (out or ["Cola vacía."]))
 
 
 def limpiar_remota(base, cfg, tid):

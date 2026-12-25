@@ -1845,9 +1845,12 @@ class FlujoApp(App):
         self.push_screen(NuevaTarea(), listo)
 
     def action_pausa(self):
-        if self.sup.db.meta("pausa") == "1":
-            self.sup.reanudar()
-            self.notify("Reanudado")
+        if self.sup.pausado:  # la de esta tecla, la de «flujo.cmd pausa» o la del horario
+            aviso = self.sup.reanudar()
+            if aviso:
+                self.notify(f"Sigue en pausa: {aviso}", severity="warning", timeout=12, markup=False)
+            else:
+                self.notify("Reanudado")
         else:
             self.sup.pausar()
             self.notify("En pausa: lo que corre termina; no se lanza nada nuevo")

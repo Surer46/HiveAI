@@ -101,7 +101,7 @@ def escribir(base, cfg, datos, notas=None):
     cuerpo = notas.strip() if notas is not None else previas
     hora = lambda ts: time.strftime("%d/%m %H:%M", time.localtime(ts))  # noqa: E731
     veredictos = base.q("SELECT ts, texto FROM eventos WHERE tipo='veredicto' ORDER BY id DESC LIMIT 15")[::-1]
-    retenidas = os.path.exists(ui.PAUSA) or base.meta("pausa") == "1"
+    pausa = ui.motivo_de_pausa(cfg, base)
     lineas = [f"# Relevo del orquestador · {cfg.get('proyecto', '')}", "",
               f"_Escrito por «flujo.cmd relevo» el {time.strftime('%Y-%m-%d %H:%M')}. Es una foto: lo de ahora lo dice "
               "«flujo.cmd pendientes»._", "",
@@ -117,8 +117,8 @@ def escribir(base, cfg, datos, notas=None):
     lineas += ["", "## Ejecutores", "", "```", estado_cuota(base, cfg), "```", "",
                f"- Se llama al orquestador: {tanda.describir(cfg)}",
                f"- Lecciones aprobadas que ya van en cada prompt: {len(aprobadas(datos))}"]
-    if retenidas:
-        lineas.append(f"- EN PAUSA: {ui.motivo_pausa() or base.meta('pausa_motivo') or 'sin motivo'}")
+    if pausa:
+        lineas.append(f"- EN PAUSA: {pausa}")
     lineas += ["", NOTAS, "", cuerpo or SIN_NOTAS]
     with open(ruta(datos) + ".tmp", "w", encoding="utf-8", newline="\n") as f:
         f.write("\n".join(lineas) + "\n")

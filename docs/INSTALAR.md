@@ -153,7 +153,7 @@ Con el supervisor, el orquestador escribe tareas y da veredictos (ver la secció
 |---|---|
 | Diagnóstico | `revisar` |
 | Consumo por día, ejecutor y tarea | `uso [--dias 7]` |
-| Horario (solo en el principal) | `pausa`, `reanudar`, `extension`, `fin-extension`. `reanudar` quita también la pausa del supervisor (tecla `p` o la de intentos seguidos sin avance) |
+| Horario (solo en el principal) | `pausa`, `reanudar`, `extension`, `fin-extension`. `reanudar` y la tecla `p` quitan cualquier pausa (la del horario, la de `pausa`, la de `p` o la de intentos seguidos sin avance). Dentro del horario nocturno no dura: primero `extension`. `cola` y `pendientes` dicen arriba si hay una pausa y por qué |
 | Datos de otro proyecto | `nuevo-proyecto <carpeta> --nombre "..." --repo <repo>` |
 | Un turno suelto, a mano | `ejecutor --cli gemini --bloque T1 --prompt <archivo>` (con `--conv <id>` continúa la conversación) |
 | Una batería suelta, a mano | `verificar T1`, con `--interfaz <pruebas>` si el proyecto las tiene |

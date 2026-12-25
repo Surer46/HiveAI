@@ -334,24 +334,22 @@ def main(argv=None):
         print(f"Pausa creada: {ui.motivo_pausa()}")
         return 0
     if a.cmd == "reanudar":
-        quitadas = []
-        try:
-            os.remove(ui.PAUSA)
-            quitadas.append("la del horario")
-        except OSError:
-            pass
+        base = None
         if os.path.exists(os.path.join(ui.DATOS, "flujo.db")):  # la del supervisor (tecla p, o intentos sin avance)
             from harness.nucleo import db as dbmod
             base = dbmod.abrir(ui.DATOS)
-            try:
-                if base.meta("pausa") == "1":
-                    quitadas.append(f"la del supervisor ({base.meta('pausa_motivo') or 'sin motivo'})")
-                    base.poner_meta("pausa", "0")
-                    base.poner_meta("racha_sin_avance", 0)
-                    base.evento("pausa", "Reanudado con «flujo.cmd reanudar»")
-            finally:
+        aviso = ui.aviso_de_cierre(cfg)
+        try:
+            quitadas = ui.quitar_pausa(base)
+            if base and quitadas and not aviso:
+                base.evento("pausa", "Reanudado con «flujo.cmd reanudar»")
+        finally:
+            if base:
                 base.cerrar()
-        print(f"Pausa quitada ({' y '.join(quitadas)}): el flujo sigue." if quitadas else "No había pausa.")
+        if aviso:
+            print(f"El flujo NO sigue: {aviso}.")
+        else:
+            print(f"Pausa quitada ({' y '.join(quitadas)}): el flujo sigue." if quitadas else "No había pausa.")
         return 0
     if not ui.horario_aplica(cfg):
         print("Este harness es un satélite: el horario nocturno no aplica aquí.")
@@ -361,7 +359,8 @@ def main(argv=None):
         with open(ui.EXTENSION, "w", encoding="utf-8") as f:
             f.write(f"{datetime.datetime.now():%Y-%m-%d %H:%M} el usuario dio más tiempo\n")
         print(f"Tiempo extra activo: el corte de las {(cfg.get('horario') or {}).get('cierre_desde', '02:45')} "
-              "no aplica hasta fin-extension (o 24 h).")
+              "no aplica hasta fin-extension (o 24 h)."
+              + (" Sigue en pausa: «flujo.cmd reanudar» la quita." if os.path.exists(ui.PAUSA) else ""))
         return 0
     try:  # fin-extension
         os.remove(ui.EXTENSION)

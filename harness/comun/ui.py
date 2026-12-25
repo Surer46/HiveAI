@@ -14,7 +14,7 @@ HERE = rutas.RAIZ  # carpeta del código del harness (donde está flujo.py), com
 # Datos del proyecto (config.json, flujo.db, estado/, logs/, uso-*.csv). Por omisión, junto al código; para otro
 # proyecto, la carpeta que diga la variable FLUJO_DATOS (la prepara «flujo.cmd nuevo-proyecto»).
 DATOS = os.path.abspath(os.environ.get("FLUJO_DATOS") or HERE)
-VERSION = "4.7.2"
+VERSION = "4.7.3"
 # Copia portátil (extraída de un ZIP): lleva el archivo .portatil y crea su configuración sola al primer uso.
 PORTATIL = os.path.exists(os.path.join(HERE, ".portatil"))
 
@@ -403,7 +403,7 @@ def pausado(cfg, ahora=None):
     """True si el flujo está en pausa. En horario de cierre crea la pausa, salvo que el usuario haya dado
     más tiempo; solo el orquestador la quita, cuando el usuario escribe que se retoma."""
     if en_cierre(cfg, ahora) and not extension_activa():
-        pausar("cierre nocturno (02:45)")
+        pausar(f"cierre nocturno ({cfg['horario']['cierre_desde']})")
     return os.path.exists(PAUSA)
 
 
@@ -413,6 +413,38 @@ def motivo_pausa():
             return f.read().strip()
     except OSError:
         return ""
+
+
+def motivo_de_pausa(cfg, base):
+    """Por qué está en pausa, o "": la del supervisor (tecla p, intentos sin avance) o la de estado/PAUSA (horario, «pausa»)."""
+    if base.meta("pausa") == "1":
+        return base.meta("pausa_motivo") or "sin motivo"
+    return (motivo_pausa() or "sin motivo") if pausado(cfg) else ""
+
+
+def quitar_pausa(base=None):
+    """Quita las dos pausas. Devuelve cuáles había."""
+    quitadas, motivo = [], motivo_pausa()
+    try:
+        os.remove(PAUSA)
+        quitadas.append("la del horario" if "cierre nocturno" in motivo else "la de «flujo.cmd pausa»")
+    except OSError:
+        pass
+    if base:
+        if base.meta("pausa") == "1":
+            quitadas.append(f"la del supervisor ({base.meta('pausa_motivo') or 'sin motivo'})")
+        base.poner_meta("pausa", "0")
+        base.poner_meta("racha_sin_avance", 0)
+    return quitadas
+
+
+def aviso_de_cierre(cfg):
+    """Quitar la pausa dentro del horario nocturno no dura: la vuelve a poner enseguida. "" si no es el caso."""
+    if not en_cierre(cfg) or extension_activa():
+        return ""
+    h = cfg["horario"]
+    return (f"el horario nocturno ({h['cierre_desde']} a {h['red_seguridad_hasta']}) lo vuelve a pausar enseguida. Si el usuario quiere "
+            "seguir esta noche: «flujo.cmd extension» y después «flujo.cmd reanudar»")
 
 
 # Logo en ASCII de bloques (2 renglones, medios bloques), letra por letra.

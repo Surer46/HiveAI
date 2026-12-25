@@ -436,6 +436,24 @@ def prueba_comandos_del_horario():
         for cmd, existe in (("pausa", True), ("reanudar", False)):
             cod, out = correr(base, "flujo.py", cmd)
             assert cod == 0 and os.path.exists(os.path.join(base, "estado", "PAUSA")) == existe, out
+        # SXGPC 045: dentro del horario, «reanudar» no dice que sigue si se va a pausar otra vez; «cola» y «pendientes» lo muestran.
+        ahora, h = datetime.datetime.now(), datetime.timedelta(hours=1)
+        config(base, lambda c: c["horario"].update(cierre_desde=f"{ahora - h:%H:%M}", red_seguridad_hasta=f"{ahora + h:%H:%M}"))
+        cod, out = correr(base, "flujo.py", "cola")
+        assert out.startswith("EN PAUSA (") and f"cierre nocturno ({ahora - h:%H:%M})" in out and "extension" in out and "Cola vacía" in out, out
+        cod, out = correr(base, "flujo.py", "reanudar")
+        assert "NO sigue" in out and "«flujo.cmd extension»" in out, out
+        correr(base, "flujo.py", "cola")  # como el supervisor: la vuelve a poner
+        cod, out = correr(base, "flujo.py", "extension")
+        assert "Sigue en pausa" in out, out
+        cod, out = correr(base, "flujo.py", "reanudar")
+        assert "la del horario" in out and "el flujo sigue" in out, out
+        assert "EN PAUSA" not in correr(base, "flujo.py", "cola")[1] + correr(base, "flujo.py", "pendientes")[1]
+        config(base, lambda c: c.update(horario={"cierre_desde": "02:45", "todo_detenido": "03:00", "red_seguridad_hasta": "06:00"}))
+        correr(base, "flujo.py", "pausa")
+        cod, out = correr(base, "flujo.py", "pendientes")
+        assert out.startswith("EN PAUSA (") and "pedida por el usuario" in out.splitlines()[0] and "COLA VACÍA" in out, out
+        correr(base, "flujo.py", "reanudar")
         cod, out = correr(base, "flujo.py", "tablero", "extension")  # el nombre anterior sigue funcionando
         assert cod == 0 and os.path.exists(os.path.join(base, "estado", "EXTENSION")), out
         cod, out = correr(base, "flujo.py", "fin-extension")
@@ -4282,6 +4300,48 @@ async def main():
         ajustes.guardar(D, a, "todas")
         cfg = configuracion.cargar(D)
         assert ajustes.valor(cfg, a) == ("todas", True) and mec.permitidos(cfg, mec.leer(D), "Falso A") == {"c"}
+        print("BIEN", file=sys.__stdout__, flush=True)
+        os._exit(0)
+asyncio.run(main())
+""")
+        r = subprocess.run([sys.executable, "pilot.py"], cwd=base, env=ENV, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           timeout=120)
+        assert "BIEN" in r.stdout, (r.stdout + r.stderr)[-2500:]
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+
+
+def prueba_la_tecla_p_quita_cualquier_pausa():
+    """La pausa de «flujo.cmd pausa» o la del horario también: antes «p» agregaba otra encima. De noche, avisa que no va a seguir."""
+    base = copia()
+    try:
+        open(os.path.join(base, "pilot.py"), "w", encoding="utf-8").write(r"""
+import asyncio, datetime, os, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import flujo
+D = flujo.preparar_demo(os.path.join(os.path.dirname(os.path.abspath(__file__)), "demo"))
+from harness.comun import ui
+from harness.interfaz.app import FlujoApp
+async def main():
+    app = FlujoApp(banner_animado=False, vigilar_codigo=False)
+    app.sup.cfg["horario"] = {}
+    avisos = []
+    app.notify = lambda texto, **k: avisos.append(texto)
+    ui.pausar("pausa pedida por el usuario")
+    async with app.run_test(size=(140, 44)) as pilot:
+        await pilot.pause(0.5)
+        meta = app.sup.db.meta
+        assert app.sup.pausado and meta("pausa") != "1"
+        await pilot.press("p"); await pilot.pause(0.3)
+        assert not app.sup.pausado and not os.path.exists(ui.PAUSA) and avisos[-1] == "Reanudado", avisos
+        await pilot.press("p"); await pilot.pause(0.3)
+        assert meta("pausa") == "1" and avisos[-1].startswith("En pausa"), avisos
+        await pilot.press("p"); await pilot.pause(0.3)
+        assert meta("pausa") == "0" and not app.sup.pausado, avisos
+        ya, h = datetime.datetime.now(), datetime.timedelta(hours=1)
+        app.sup.cfg["horario"] = {"cierre_desde": f"{ya - h:%H:%M}", "red_seguridad_hasta": f"{ya + h:%H:%M}"}
+        await pilot.press("p"); await pilot.pause(0.3)
+        assert app.sup.pausado and "extension" in avisos[-1] and meta("pausa") != "1", avisos
         print("BIEN", file=sys.__stdout__, flush=True)
         os._exit(0)
 asyncio.run(main())

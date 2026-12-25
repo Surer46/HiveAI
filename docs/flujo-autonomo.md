@@ -334,7 +334,7 @@ Classic, donde un recorte puede esconder la causa. Ahí el ejecutor de IA corre 
 - A las 03:00 (`todo_detenido`), sin tiempo extra, `ejecutor.py` y `verificar.py` detienen solos lo que siga corriendo:
   matan la CLI o el paso con los procesos que lanzó, liberan el candado y dejan el estado como `DETENIDO` con el motivo.
   El orquestador lo anota y lo retoma cuando el usuario diga que se sigue.
-- **Se reanuda solo cuando el usuario escribe que se retoma:** `flujo.cmd reanudar`. No hay hora automática,
+- **Se reanuda solo cuando el usuario escribe que se retoma:** `flujo.cmd reanudar` (dentro del horario, antes `extension`). No hay hora automática,
   para no correr el flujo en varios proyectos a la vez; cada proyecto tiene su propia pausa.
 - **Excepción, más tiempo:** si el usuario dice que hay más tiempo, `flujo.cmd extension`. Esa noche el corte no
   aplica hasta que el usuario diga que se finaliza: `fin-extension` y `pausa`, y se
