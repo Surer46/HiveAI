@@ -477,7 +477,9 @@ class Supervisor:
         resultado = self._leer(est.get("respuesta")).strip() or f"sin salida ({status})"
         self.db.poner_resultado(s.intento, resultado)
         primera = resultado.splitlines()[0]
-        if status == "SUCCESS" and est.get("cambios") and s.tarea.get("verificar", 1):
+        # También lo que ya traía su rama: al reintentar un comando que reprobó, correrlo otra vez no cambia nada, y sin esto
+        # quedaba aceptada con el cambio malo.
+        if status == "SUCCESS" and s.tarea.get("verificar", 1) and (est.get("cambios") or any(self._avance(s.worktree, tid))):
             self._verificar(s)
             return
         if status == "SIN_MEMORIA" and self._repetir_por_memoria(s, "el comando"):
@@ -498,7 +500,7 @@ class Supervisor:
         carpetas por tamaño y fecha de sus archivos, aunque git las ignore; «env:VAR» por su valor). None si la tarea
         no pidió caché (va desactivada por omisión: un «pasó» falso es peor que correr dos veces)."""
         cache = t.get("cache")
-        if not cache:
+        if not cache or t.get("rama"):  # con rama ya corrió: su árbol puede traer cambios que la clave no ve
             return None
         arbol = self._git(self.repo, "rev-parse", f"{self.rama_base}^{{tree}}", check=False).stdout.strip()
         partes = [json.dumps(t["pasos"]), arbol]
@@ -1572,6 +1574,14 @@ class Supervisor:
             sobrantes = sorted(nuevas - del_ejecutor)
             for i in range(0, len(sobrantes), 100):
                 self._git(s.worktree, "--literal-pathspecs", "clean", "-qfd", "--", *sobrantes[i:i + 100], check=False)
+            for x in sobrantes:  # git borra el archivo y deja sus carpetas vacías
+                carpeta = os.path.dirname(x)
+                while carpeta:
+                    try:
+                        os.rmdir(os.path.join(s.worktree, carpeta))
+                    except OSError:
+                        break  # no quedó vacía, o ya no está
+                    carpeta = os.path.dirname(carpeta)
         if s.verif.returncode == 0 and est.get("ok", True):
             tid = s.tarea["id"]
             falta = self._preparar_commit(s.worktree, del_ejecutor)

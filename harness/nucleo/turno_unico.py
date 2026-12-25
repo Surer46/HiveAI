@@ -45,6 +45,12 @@ def tomar(datos):
     return None
 
 
+def soy(pid):
+    """¿Ese número es el de este proceso? En un entorno virtual de Windows, el python.exe del .venv es un lanzador que abre al
+    verdadero: quien lo lanzó anotó el número del lanzador, que es el padre de este."""
+    return str(pid) in (str(os.getpid()), str(os.getppid()))
+
+
 def vive(pid, desde=None):
     """¿Sigue corriendo ese proceso? Con `desde` (una hora en la que ya existía), uno nacido después no es él: Windows
     reutiliza los números."""

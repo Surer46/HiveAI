@@ -37,7 +37,7 @@ def huerfano(candado, procesos):
     if pid:
         return not any(x[1] == pid for x in filas)  # sus pruebas pueden seguir corriendo sin ella
     # Hasta la 4.4.2 no llevaba número: es huérfano si no corre ninguna otra verificación con candado tomado.
-    return not any("harness.verificacion.verificar" in x[4] and x[0] != str(os.getpid()) for x in filas)
+    return not any("harness.verificacion.verificar" in x[4] and not turno_unico.soy(x[0]) for x in filas)
 
 
 class Fila:

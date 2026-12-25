@@ -69,7 +69,7 @@ Todo se corre con el lanzador de la carpeta de datos: `& '<datos>\flujo.cmd' <co
    veredicto se escribe en la última sección de la existente. `corrige` devuelve la tarea a la cola con el motivo como
    traspaso y al menos dos intentos. Una **bloqueada** cuyo error fue suyo (un prompt equivocado, una dependencia, la configuración) la
    reintenta él mismo: `flujo.cmd reintentar <tarea> "motivo" [--prompt <archivo>] [--desde-cero]`, con intentos
-   nuevos. Si el error fue del ejecutor, reasigna (`asignar`) o descarta. Si se paró por una **DUDA**, la contesta con
+   nuevos. Si necesita antes el trabajo de otra, `--depende <tarea>...` en la misma orden: vuelve a la cola y la espera. Si el error fue del ejecutor, reasigna (`asignar`) o descarta. Si se paró por una **DUDA**, la contesta con
    el mismo comando (`reintentar <tarea> "respuesta"`); contestar no gasta su tope de reintentos.
    - Para decirle algo a **una** tarea abierta: `flujo.cmd nota <tarea> "texto"` (va en su próximo intento).
    - Un texto de varios renglones va con `--archivo <ruta>`: escrito en la orden, `flujo.cmd` solo recibe el primero.
@@ -160,9 +160,9 @@ cerrar una ronda, o después de una pausa larga.
 - `flujo.cmd detener <tarea> "motivo"` para una en curso: guarda su avance y la deja retenida, hasta `soltar`.
 - `flujo.cmd veredicto <tarea> descarta "motivo"` cierra también una pendiente cuyo trabajo ya entregó otra; dice cuáles dependían de
   ella.
-- `flujo.cmd retener <tarea> "motivo"` la deja en la cola sin lanzarla, con el motivo a la vista; `flujo.cmd soltar <tarea>`
+- `flujo.cmd retener <tarea> "motivo"` la deja sin lanzar, con el motivo a la vista (también una bloqueada, antes de reintentarla); `flujo.cmd soltar <tarea>`
   la deja salir.
-- `flujo.cmd dependencias <tarea> [otras...]` cambia de qué depende una pendiente (sin nada, de ninguna). No acepta que dos
+- `flujo.cmd dependencias <tarea> [otras...]` cambia de qué depende una pendiente o bloqueada (sin nada, de ninguna). No acepta que dos
   se esperen entre sí; si ya pasó, `cola`, `pendientes` y `revisar` lo dicen.
 - **Por revisar:** una tarea no arranca si pisa archivos con otra que espera el veredicto. Si tiene que partir de ella,
   `- Depende de:`. Solo cuenta lo que las dos declararon en `- Archivos:`.

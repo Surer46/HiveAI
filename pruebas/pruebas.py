@@ -8,6 +8,7 @@ Usa CLI falsas (un .cmd que lanza un script de Python que imprime eventos como A
 a la IA. Lo que no cubren: una corrida real con AGY o Claude (hacer una corta a mano tras cambiar un adaptador) y
 Ctrl+C en vivo.
 """
+import atexit
 import datetime
 import json
 import os
@@ -30,6 +31,12 @@ MODULOS = {"ejecutor.py": "harness.ejecutores.ejecutor", "verificar.py": "harnes
            "supervisor.py": "harness.nucleo.supervisor", "mantenimiento.py": "harness.nucleo.mantenimiento",
            "app.py": "harness.interfaz.app"}
 ANSI = re.compile(r"\x1b\[[0-9;?]*[a-zA-Z]")
+# Git con nombre y correo, como en cualquier PC, y sin las opciones de esta: sin ellos, un commit de una prueba fallaba callado.
+_GIT = tempfile.mkdtemp(prefix="flujo-prueba-git-")
+atexit.register(shutil.rmtree, _GIT, ignore_errors=True)
+with open(os.path.join(_GIT, "config"), "w", encoding="utf-8") as _f:
+    _f.write("[user]\n\tname = Prueba\n\temail = prueba@localhost\n[core]\n\texcludesFile = " + _GIT.replace("\\", "/") + "/ignorados\n")
+os.environ["GIT_CONFIG_GLOBAL"] = os.path.join(_GIT, "config")
 ENV = {k: v for k, v in os.environ.items() if k != "FLUJO_DATOS"}  # cada prueba usa los datos de su copia
 ENV["PYTHONIOENCODING"] = "utf-8"
 ENV["FLUJO_MEMORIA_LIBRE_MB"] = "999999"  # que no dependa de lo que tenga abierto esta PC
@@ -45,7 +52,8 @@ def copia():
         c = json.load(f)
     # De la configuración del proyecto, solo sus CLIs: con su candado o sus procesos de «ocupado», las pruebas esperarían
     # a lo que el proyecto esté corriendo de verdad (y se lo frenarían).
-    c = {k: v for k, v in c.items() if k in ("proyecto", "subtitulo", "repo", "cli_por_omision", "horario", "estilo_ejecutores")}
+    c = {k: v for k, v in c.items() if k in ("proyecto", "subtitulo", "repo", "cli_por_omision", "estilo_ejecutores")}
+    c["horario"] = {}  # con el del proyecto, de noche ninguna prueba repartiría tareas
     sys.path.insert(0, RAIZ)
     from harness.comun import configuracion
     c["ejecutores"] = {k: v for k, v in (configuracion.cargar(DATOS).get("ejecutores") or {}).items() if not v.get("api")}
@@ -189,6 +197,7 @@ def prueba_turno_con_edicion_y_evento_raro():
         archivo = os.path.join(base, "repo", "hola.txt")
         cli_falsa(base, INIT
                   + herramienta(1, "ACTIVE", "write_file", {"Path": archivo})
+                  + "time.sleep(1)\n"  # sin git, el archivo se copia al anunciarlo: que alcance a hacerlo
                   + f"open({archivo!r}, 'w').write('uno\\ndos\\n')\n"
                   + herramienta(1, "DONE", "write_file", {"Path": archivo})
                   + 'e({"event": "step_update", "step_update": "formato inesperado"})\n'
@@ -423,6 +432,7 @@ def prueba_comandos_del_horario():
     """pausa, reanudar y tiempo extra en el principal; en un satélite el tiempo extra no aplica (no tiene horario)."""
     base = copia()
     try:
+        config(base, lambda c: c.update(horario={"cierre_desde": "02:45", "todo_detenido": "03:00", "red_seguridad_hasta": "06:00"}))
         for cmd, existe in (("pausa", True), ("reanudar", False)):
             cod, out = correr(base, "flujo.py", cmd)
             assert cod == 0 and os.path.exists(os.path.join(base, "estado", "PAUSA")) == existe, out
@@ -536,6 +546,7 @@ def prueba_otro_proyecto_con_flujo_datos():
         shutil.copy(os.path.join(base, "fake.cmd"), datos)
         c = json.load(open(os.path.join(datos, "config.json"), encoding="utf-8"))
         c["ejecutores"]["gemini"]["exe"] = os.path.join(base, "fake.cmd")
+        c["horario"] = {}  # con el de la plantilla, de noche no saldría el turno
         json.dump(c, open(os.path.join(datos, "config.json"), "w", encoding="utf-8"), ensure_ascii=False)
         for args in (["flujo.py", "pausa"],
                      ["flujo.py", "reanudar"],
@@ -3285,8 +3296,9 @@ def prueba_candado_de_una_verificacion_muerta():
         bat, t0 = verificar.Bateria.__new__(verificar.Bateria), time.time()
         bat.conf, bat.detenida, bat.sin_turno, bat.detener_path = {"max_min_espera": 0.05}, "", "", os.path.join(base, "nada")
         bat.latido = lambda tipo: None
-        dormir, vivo_ = verificar.time.sleep, verificar.tiempos.vivo
+        dormir, vivo_, leer = verificar.time.sleep, verificar.tiempos.vivo, verificar.ui.load_config
         verificar.tiempos.vivo = lambda clave, valor: valor
+        verificar.ui.load_config = lambda *a, **k: {}  # sin el horario de este proyecto, que de noche la detendría
         try:
             verificar.time.sleep = lambda s: dormir(1)
             bat.esperar(lambda: "" if time.time() - t0 > 6 else "candado", "Esperando", tope=verificar.ESPERA,
@@ -3295,7 +3307,76 @@ def prueba_candado_de_una_verificacion_muerta():
             bat.esperar(lambda: "candado", "Esperando", tope=verificar.ESPERA, avance=lambda: "igual")
             assert "no hubo turno" in bat.sin_turno
         finally:
-            verificar.time.sleep, verificar.tiempos.vivo = dormir, vivo_
+            verificar.time.sleep, verificar.tiempos.vivo, verificar.ui.load_config = dormir, vivo_, leer
+    finally:
+        subprocess.run(["git", "-C", os.path.join(base, "repo"), "worktree", "prune"], capture_output=True)
+        shutil.rmtree(base, ignore_errors=True)
+
+
+def prueba_un_comando_que_reprobo_no_se_acepta_al_reintentarlo():
+    """Reintentar sin arreglar nada: el comando ya no cambia archivos, pero su rama trae el cambio malo. Se verifica otra vez."""
+    base = copia()
+    try:
+        repo = proyecto_con_limites(base, ["Falso A"], {"reintentos_orquestador": 0}, [])
+        entrada = os.path.join(base, "entrada")
+        cabeza = "- Tipo: comando\n"
+        open(os.path.join(entrada, "1.md"), "w", encoding="utf-8").write(
+            f"# Mala\n{cabeza}- Archivos: malo.txt\n```bash\necho ROTO> malo.txt\n```\n")
+        # Corre después en la misma carpeta: lo de la primera pasa a un commit provisional de su rama.
+        open(os.path.join(entrada, "2.md"), "w", encoding="utf-8").write(f"# Otra\n{cabeza}- Archivos: otra.txt\n```bash\necho hola\n```\n")
+
+        def tarea(tid="T001"):
+            return next(t for t in leer_base(base, "SELECT * FROM tareas") if t["id"] == tid)
+        cod, out = correr(base, "supervisor.py", "correr", timeout=120)
+        assert tarea()["estado"] in ("fallida", "bloqueada") and tarea("T002")["estado"] == "aceptada", (tarea(), out[-1500:])
+        for vez in (2, 3):  # la segunda, ya sin otra tarea de por medio
+            cod, out = correr(base, "supervisor.py", "reintentar", "T001", "a ver ahora", "--intentos", "1")
+            assert cod == 0, out
+            cod, out = correr(base, "supervisor.py", "correr", timeout=120)
+            assert tarea()["estado"] in ("fallida", "bloqueada"), (vez, tarea(), out[-1500:])
+            ult = leer_base(base, "SELECT * FROM intentos WHERE tarea='T001' ORDER BY id")[-1]
+            assert (ult["verificacion"] or "").startswith("FALLÓ"), ult
+        md = os.path.join(base, "bien.md")
+        open(md, "w", encoding="utf-8").write("# Mala\n- Tipo: comando\n```bash\necho bien> malo.txt\n```\n")
+        cod, out = correr(base, "supervisor.py", "reintentar", "T001", "corregido", "--prompt", md)
+        assert cod == 0, out
+        cod, out = correr(base, "supervisor.py", "correr", timeout=120)
+        assert tarea()["estado"] == "por_revisar", (tarea(), out[-1500:])
+        assert subprocess.run(["git", "-C", repo, "show", "tarea/T001:malo.txt"], capture_output=True, text=True).stdout.strip() == "bien"
+        # La orden «entrada» encola el archivo que se le da.
+        cod, out = correr(base, "flujo.py", "entrada", md)
+        assert cod == 0 and "T003" in out and tarea("T003")["estado"] == "pendiente", out
+    finally:
+        subprocess.run(["git", "-C", os.path.join(base, "repo"), "worktree", "prune"], capture_output=True)
+        shutil.rmtree(base, ignore_errors=True)
+
+
+def prueba_publicar_desde_un_entorno_virtual():
+    """En un .venv de Windows, python.exe abre al verdadero con otro número: la publicación creía que la llevaba otro proceso."""
+    base = copia()
+    try:
+        repo = proyecto_con_limites(base, ["Falso A"], {}, [("Uno", "Uno", ["falso/T001.md"])])
+        remoto, venv = os.path.join(base, "remoto.git"), os.path.join(base, "venv")
+        subprocess.run([sys.executable, "-m", "venv", "--without-pip", "--system-site-packages", venv], check=True, capture_output=True)
+        for args in (["init", "-q", "--bare", "-b", "main", remoto], ["-C", repo, "remote", "add", "origin", remoto],
+                     ["-C", repo, "push", "-q", "origin", "main"]):
+            subprocess.run(["git", *args], check=True, capture_output=True)
+        config(base, lambda c: c.update(publicar={"activo": True, "remoto": "origin", "rama": "main"}))
+
+        def en_venv(*args):
+            r = subprocess.run([os.path.join(venv, *(("Scripts", "python.exe") if os.name == "nt" else ("bin", "python"))), "flujo.py", *args],
+                               cwd=base, env=ENV, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=150)
+            return r.returncode, r.stdout + r.stderr
+        cod, out = en_venv("correr")
+        assert leer_base(base, "SELECT estado FROM tareas")[0]["estado"] == "por_revisar", out[-1500:]
+        sys.path.insert(0, RAIZ)
+        from harness.nucleo import db as dbmod
+        d = dbmod.abrir(base)
+        d.poner_meta("supervisor_atiende", time.time())  # la deja en la fila, como con el harness abierto
+        assert "en fila para publicar" in en_venv("veredicto", "T001", "acepta", "bien")[1]
+        cod, out = en_venv("correr")
+        assert "T001: publicada" in out and "se había cortado" not in out, out[-1500:]
+        d.cerrar()
     finally:
         subprocess.run(["git", "-C", os.path.join(base, "repo"), "worktree", "prune"], capture_output=True)
         shutil.rmtree(base, ignore_errors=True)
@@ -4970,7 +5051,8 @@ def prueba_un_solo_supervisor_por_cola():
             r = subprocess.run(py(parte, *(["correr"] if parte == "supervisor.py" else [])), cwd=base, env=ENV,
                                stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
                                errors="replace", timeout=60)
-            assert r.returncode == 4 and f"proceso {p.pid}" in r.stdout, (parte, r)
+            # En un .venv, el que anota su número es hijo del que se lanzó.
+            assert r.returncode == 4 and "proceso " + (str(p.pid) if sys.prefix == sys.base_prefix else "") in r.stdout, (parte, r)
         assert leer_base(base, "SELECT estado FROM tareas")[0]["estado"] == "corriendo"
         p.kill()  # una caída: el candado no queda puesto
         p.communicate()
@@ -5014,6 +5096,49 @@ def prueba_retener_soltar_y_dependencias_circulares():
         assert correr(base, "supervisor.py", "soltar", "T001")[0] == 0
         cod, out = correr(base, "supervisor.py", "correr", timeout=120)
         assert {t["estado"] for t in b.tareas()} == {"por_revisar"}, out[-1500:]
+        b.cerrar()
+    finally:
+        subprocess.run(["git", "-C", os.path.join(base, "repo"), "worktree", "prune"], capture_output=True)
+        shutil.rmtree(base, ignore_errors=True)
+
+
+def prueba_bloqueada_admite_dependencias_y_retenerse():
+    """SXGPC 044: una bloqueada admite dependencias y retenerse, y «reintentar --depende» la devuelve a la cola sin que salga antes."""
+    base = copia()
+    try:
+        proyecto_con_limites(base, ["Falso A"], {}, [])
+        sys.path.insert(0, RAIZ)
+        from harness.nucleo import db as dbmod
+        b = dbmod.abrir(base)
+        for i in range(1, 5):
+            b.agregar(f"Tarea {i}", "y", [f"falso/T00{i}.md"])
+        for i in ("T001", "T004"):
+            b.actualizar(i, estado="bloqueada", nota="DUDA: falta el motor")
+
+        def orden(*a, bien=True):
+            cod, out = correr(base, "supervisor.py", *a)
+            assert (cod == 0) == bien and "Traceback" not in out, (a, out)
+            return out
+        # Lo que no se puede no cambia nada: ni la tarea ni sus dependencias.
+        antes = b.tarea("T001")
+        assert "no existe: T099" in orden("reintentar", "T001", "x", "--desde-cero", "--depende", "T099", bien=False)
+        assert "entre sí" in orden("reintentar", "T001", "x", "--depende", "T001", bien=False)
+        assert b.tarea("T001") == antes
+        assert "sigue bloqueada" in orden("dependencias", "T001", "T002") and b.tarea("T001")["depende"] == ["T002"]
+        assert "entre sí" in orden("dependencias", "T002", "T001", bien=False)
+        out = orden("reintentar", "T001", "ya está encargado", "--depende", "T003", "T002")
+        t = b.tarea("T001")
+        assert t["estado"] == "pendiente" and t["depende"] == ["T002", "T003"] and "todavía no sale" in out, (t, out)
+        assert b.siguiente("Falso A", "falso")["id"] != "T001"
+        # Retenida mientras está bloqueada: al reintentarla, tampoco sale.
+        assert "sigue bloqueada" in orden("retener", "T004", "falta el sonido") and "retenida: falta el sonido" in orden("pendientes")
+        assert "retenida: falta el sonido" in orden("reintentar", "T004", "respuesta") and b.tarea("T004")["estado"] == "pendiente"
+        cod, out = correr(base, "supervisor.py", "correr", timeout=150)
+        assert {t["id"]: t["estado"] for t in b.tareas()} == {**{f"T00{i}": "por_revisar" for i in (1, 2, 3)}, "T004": "pendiente"}, out[-1500:]
+        orden_real = [x["tarea"] for x in leer_base(base, "SELECT tarea FROM intentos ORDER BY id")]
+        assert orden_real[-1] == "T001" and len(orden_real) == 3, orden_real
+        assert "está por revisar" in orden("retener", "T001", "x", bien=False)
+        assert "está por revisar" in orden("dependencias", "T001", bien=False)
         b.cerrar()
     finally:
         subprocess.run(["git", "-C", os.path.join(base, "repo"), "worktree", "prune"], capture_output=True)
