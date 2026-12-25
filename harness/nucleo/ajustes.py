@@ -142,7 +142,9 @@ def _de_ejecutor(datos, cfg, e):
     out = [A("modelo", "Modelo", "modelo", None, "Vacío: el general de su CLI o su API.", ejecutor=e),
            A("esfuerzo", "Esfuerzo", "texto", None, "low, medium, high… según el modelo. Vacío: el suyo por omisión.", ejecutor=e),
            A("tope_dia", "Tope de tokens por día", "entero", 0, "Al llegar, queda fuera hasta mañana y sus tareas pasan a otro.",
-             "tokens", "sin tope", ejecutor=e)]
+             "tokens", "sin tope", ejecutor=e),
+           A("mec", "Órdenes mec que puede usar", "texto", None, "«todas», o sus nombres separados por comas. Vacío: ninguna. Se "
+             "definen con la tecla m." + ("" if suyo else f" Vale para todos los que usan «{e['cli']}»."), ejecutor=e)]
     if conf.get("api"):
         from harness.api.proveedores import MAX_CONTEXTO
         juntos = "" if suyo else f" Vale para todos los que usan «{e['cli']}»."
@@ -192,6 +194,10 @@ def valor(cfg, a):
         v = cfg
         for k in a.clave.split("."):
             v = v.get(k) if isinstance(v, dict) else None
+    if a.clave == "mec":
+        from harness.mecanico import mec
+        xs = mec.lista_de({"mec": v})
+        return ("todas" if xs is True else ", ".join(sorted(xs)), True) if xs else (None, False)
     if v is None or v == "":
         return a.omision, False
     try:

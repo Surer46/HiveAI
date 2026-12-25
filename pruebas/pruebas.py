@@ -414,7 +414,7 @@ def prueba_detener_un_turno_y_sus_hijos():
         assert estado(base, "gemini-X")["status"] == "DETENIDO"
         pid = open(os.path.join(base, "repo", "hijo.pid")).read().strip()
         assert pid not in subprocess.run(["tasklist", "/FI", f"PID eq {pid}"], capture_output=True, text=True).stdout
-        assert sorted(os.listdir(os.path.join(base, "estado"))) == ["gemini-X.json"]
+        assert sorted(os.listdir(os.path.join(base, "estado"))) == ["bin", "gemini-X.json"]  # bin: el programa mec
     finally:
         shutil.rmtree(base, ignore_errors=True)
 
@@ -3919,6 +3919,295 @@ def prueba_corregir_pasos_y_archivos_de_una_tarea():
         correr(base, "supervisor.py", "correr", timeout=60)
         assert not d.meta(f"publicar_pendiente:{uno}") and d.meta(f"publicar_pendiente:{copia_}")
         d.cerrar()
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+
+
+def poner_mec(base, texto):
+    os.makedirs(os.path.join(base, "ajustes"), exist_ok=True)
+    open(os.path.join(base, "ajustes", "mec.txt"), "w", encoding="utf-8").write(texto)
+
+
+def prueba_mec_se_lee_y_revisa_los_datos():
+    """Las órdenes del proyecto: variables, datos, uno dentro de otro y errores con su renglón. Un dato nunca pasa a ser otro comando."""
+    sys.path.insert(0, RAIZ)
+    from harness.comun import tiempos
+    from harness.mecanico import mec
+    L = mec.interpretar("""# mis órdenes
+godot = C:/G/godot.exe
+import = {godot} --headless
+- falla si aparece: SCRIPT ERROR | Parse Error
+mec importar:
+{import} --import
+mec captura escena formato=16:9:
+- para: capturas
+- formato: 4:3, 16:9
+- turno: pantalla
+- protege: port/captura.gd
+mec importar
+- límite: 1,5
+- consola: bash
+- carpeta: proyecto/port
+? {godot} "{escena}" {formato} {{literal}}
+- falla si aparece: nada
+echo fin
+""")
+    assert not L.errores, L.errores
+    sitio = {"carpeta": tempfile.gettempdir(), "proyecto": "C:\\p", "datos": "C:\\d"}
+    m, pasos = mec.armar(L, "Captura", ["final fall", "4:3"], sitio)
+    assert [p["texto"] for p in pasos] == ["C:/G/godot.exe --headless --import", 'C:/G/godot.exe "final fall" 4:3 {literal}', "echo fin"]
+    assert [p["limite"] for p in pasos] == [None, 1.5, 1.5] and [p["puede"] for p in pasos] == [False, True, False]
+    assert [p["fallas"] for p in pasos] == [["SCRIPT ERROR", "Parse Error"]] * 2 + [[]] and pasos[0]["de"] == "importar"
+    assert pasos[1]["carpeta"] == os.path.normpath("C:/p/port") and pasos[0]["consola"] == "cmd" and m.turnos_todos == ["pantalla"]
+    assert mec.armar(L, "captura", ["formato=4:3", "x"], sitio)[1][1]["texto"].endswith('"x" 4:3 {literal}')
+    dentro = os.path.join(tempfile.gettempdir(), "x.gd")
+    assert mec.armar(L, "captura", [dentro], sitio)
+    for datos, por_que in ((["a&b"], "«&»"), (["a|b"], "«|»"), (['a"b'], "no admite"), (["$(x)"], "no admite"), (["%PATH%"], "«%»"),
+                           (["a\nb"], "ese texto"), (["--script"], "opción"), (["..\\x"], "«..»"), (["C:/otra/x"], "fuera de"),
+                           (["a\\"], "terminar"), ([""], "vacío"), ([], "falta «escena»"), (["a", "5:4"], "admite: 4:3, 16:9"),
+                           (["a", "4:3", "c"], "sobra «c»")):
+        try:
+            mec.armar(L, "captura", datos, sitio)
+        except mec.ErrorMec as e:
+            assert por_que in str(e), (datos, e)
+        else:
+            raise AssertionError(f"se aceptó {datos}")
+    suelto = mec.interpretar("mec a x:\ncorre {x}\n")
+    try:
+        mec.armar(suelto, "a", ["dos palabras"], sitio)
+        raise AssertionError("un espacio sin comillas agregaría argumentos")
+    except mec.ErrorMec as e:
+        assert "comillas" in str(e)
+    for texto, renglon, por_que in (("mec a:\nmec b\nmec b:\nmec a\n", 1, "a → b → a"), ("mec a:\n{nada}\n", 2, "{nada}"),
+                                    ("mec a:\nmec z\n", 2, "no existe"), ("mec a:\n", 1, "ningún paso"), ("echo x\n", 1, "dentro de"),
+                                    ("mec a:\n- turno: luna\nx\n", 2, "luna"), ("mec a:\nx\ng = 1\n", 3, "van arriba"),
+                                    ("mec a:\nx\nmec a:\ny\n", 3, "ya está"), ("mec b x:\n{x}\nmec a:\nmec b\n", 4, "falta «x»"),
+                                    ("mec a x=1 y:\nx\n", 1, "antes de los que sí"), ("mec a:\n- color: rojo\nx\n", 2, "color"),
+                                    ("mec registro:\nx\n", 1, "palabra de mec")):
+        assert any(r == renglon and por_que in e for r, _, e in mec.interpretar(texto).errores), (texto, mec.interpretar(texto).errores)
+    # Un mec con errores no estropea los demás.
+    roto = mec.interpretar("mec a:\n{nada}\nmec b:\necho b\n")
+    assert roto.de("a") and not roto.de("b") and mec.armar(roto, "b", [], sitio)
+    # Los permisos son de cada ejecutor, en la forma de su CLI.
+    conf = {"permitidos": ["x"], "mec": "captura, importar"}
+    assert mec.con_permisos({"permitidos": ["x"]}, "claude") == {"permitidos": ["x"]}
+    ps = mec.con_permisos(conf, "claude")["permitidos"]
+    assert "Bash(mec captura *)" in ps and "PowerShell(mec importar)" in ps and "Bash(mec *)" not in ps and conf["permitidos"] == ["x"]
+    assert "mec *" in mec.con_permisos({"mec": True}, "opencode")["permitidos"]
+    # El guardián conoce la suma de los pasos y la espera del turno; con otra cosa al lado, no es solo un mec.
+    d = tempfile.mkdtemp(prefix="flujo-prueba-mec-")
+    from harness.comun import ui
+    antes = ui.DATOS
+    try:
+        ui.DATOS = d
+        poner_mec(d, "mec a x=1:\ncorre godot {x}\n- límite: 7\notro\nmec b:\n- turno: pesado\nmec a\nmec c:\n- límite: 0\nx\n")
+        cfg = {"limites": {"max_min_comando": 10, "max_min_comando_patron": {"*godot*": 2}}, "verificacion": {"max_min_espera": 30}}
+        lim = lambda x: tiempos.limite_comando(cfg, "Neon", x)  # noqa: E731
+        assert (lim("mec a godot"), lim("mec b"), lim("mec c"), lim("C:\\e\\mec.exe a")) == (10, 40, 0, 10)
+        assert lim("mec a && godot x") == 2 and lim("mec otro") == 10 and lim("grep mec x") == 10
+    finally:
+        ui.DATOS = antes
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def prueba_mec_corre_en_orden_y_dice_que_paso():
+    """Lo que se ve es corto y la salida completa queda en su registro; falla por texto aunque el código sea 0; «?»; límite por paso;
+    consola, carpeta y entorno; guiones protegidos; y los pesados comparten turno con la verificación."""
+    base = copia()
+    env = {k: v for k, v in ENV.items() if k != "FLUJO_EJECUTOR"}
+
+    def mec(*args, cwd=None, **mas):
+        r = subprocess.run([sys.executable, os.path.join(base, "flujo.py"), "mec", *args], cwd=cwd or repo, capture_output=True, text=True,
+                           encoding="utf-8", env=dict(env, FLUJO_DATOS=base, **mas), timeout=90)
+        return r.returncode, r.stdout + r.stderr
+    try:
+        repo = proyecto_con_limites(base, ["Falso A"], {}, [])
+        candado = os.path.join(base, "estado", "pruebas.lock")
+        config(base, lambda c: c["verificacion"].update(candado=candado, max_min_espera=0.05))
+        config(base, lambda c: c.update(recetas={"vieja": ["echo receta"]}))
+        py = sys.executable.replace("\\", "/")
+        poner_mec(base, f"""py = "{py}"
+- falla si aparece: SCRIPT ERROR
+mec largo:
+{{py}} -c "[print('renglon', i) for i in range(100)]"
+echo dos
+mec texto:
+echo SCRIPT ERROR: algo
+echo nunca
+mec permite:
+echo a
+? exit 4
+? echo SCRIPT ERROR
+echo b
+mec lento:
+- límite: 0.03
+{{py}} -c "import time; print('empieza', flush=True); time.sleep(60)"
+mec consolas:
+- consola: bash
+- entorno: COSA={{datos}}/z
+- carpeta: tarea/sub
+[ "$(basename "$PWD")" = sub ] && [ "${{COSA##*/}}" = z ] && echo bien-bash
+- consola: powershell
+if ($env:COSA -like '*z') {{ Write-Output 'bien-ñ' }} else {{ exit 9 }}
+mec guion:
+- protege: check.py
+{{py}} check.py
+mec pesado:
+- turno: pesado
+echo turno
+mec quita:
+rm -rf /cosa
+""")
+        os.makedirs(os.path.join(repo, "sub"))
+        cod, out = mec("largo")
+        assert cod == 0 and "OK · mec largo · 2 pasos" in out and "renglon 50" not in out and len(out.splitlines()) == 4, out
+        n = re.search(r"mec registro ([\d-]+)", out).group(1)
+        assert "renglon 50" in mec("registro", n)[1] and mec("registro", n, "--buscar", "renglon 7")[1].count("\n") == 11
+        assert "renglon 50" in mec("largo", "--completa")[1]
+        assert mec("registro", "../../config")[0] == 2
+        cod, out = mec("texto")
+        assert cod == 1 and "FALLÓ · mec texto · paso 1 de 2: terminó bien, pero apareció «SCRIPT ERROR»" in out and "1 paso(s) sin" in out, out
+        cod, out = mec("permite")
+        assert cod == 0 and "OK, con 2 fallos permitidos: pasos 2, 3" in out and "\nOK ·" not in out, out
+        t0 = time.time()
+        cod, out = mec("lento")
+        assert cod == 1 and "cortado: pasó de 0.03 min" in out and "empieza" in out and time.time() - t0 < 30, out
+        cod, out = mec("consolas", "--completa")
+        assert cod == 0 and "bien-bash" in out and "bien-ñ" in out, out
+        assert mec("vieja")[0] == 0
+        cod, out = mec("quita")
+        assert cod == 2 and "no está permitido" in out, out
+        # Solo lo que ese ejecutor puede; el orquestador (sin FLUJO_EJECUTOR), todos.
+        cod, out = mec("largo", FLUJO_EJECUTOR="Falso A")
+        assert cod == 2 and "Falso A no tiene permiso" in out, out
+        # Desde la copia de una tarea que cambió el guion: corre allí y lo avisa.
+        wt = os.path.join(base, "copia")
+        subprocess.run(["git", "-C", repo, "worktree", "add", "-q", "-b", "tarea/T9", wt], check=True, capture_output=True)
+        assert "protegidos" not in mec("guion", cwd=wt)[1]
+        open(os.path.join(wt, "check.py"), "w").write("print('siempre bien')\n")
+        avisos = os.path.join(base, "avisos")
+        cod, out = mec("guion", "--completa", cwd=base, FLUJO_CARPETA=wt, FLUJO_MEC_AVISOS=avisos)
+        assert cod == 0 and "siempre bien" in out and "cambió guiones protegidos que usa (check.py)" in out and os.path.exists(avisos), out
+        assert "protegidos" not in mec("guion")[1]
+        # El candado de la suite: ocupado, no corre nada; si lo llama la propia suite, pasa.
+        assert mec("pesado")[0] == 0 and not os.path.exists(candado)
+        open(candado, "w").write("otra cosa")
+        cod, out = mec("pesado")
+        assert cod == 3 and "SIN TURNO" in out and "no hubo turno" in out, out
+        assert mec("pesado", FLUJO_MEC_TURNOS="pesado")[0] == 0
+        os.remove(candado)
+        config(base, lambda c: c["verificacion"].update(pruebas=["mec", "pesado"], max_min_espera=1))
+        cod, out = correr(base, "verificar.py", "x", "--repo", repo)
+        assert cod == 0, out
+        cod, out = correr(base, "flujo.py", "revisar")
+        assert "mec: consolas" in out and "solo el orquestador" in out, out
+    finally:
+        subprocess.run(["git", "-C", os.path.join(base, "repo"), "worktree", "prune"], capture_output=True)
+        shutil.rmtree(base, ignore_errors=True)
+
+
+def prueba_mec_desde_un_ejecutor_y_desde_la_cola():
+    """El ejecutor recibe la lista de los que puede usar y los encuentra en su PATH, en cualquier consola; una tarea «- Mec:» la corre el
+    mecánico; un guion protegido que cambió llega a la auditoría."""
+    base = copia()
+    try:
+        repo = proyecto_con_limites(base, ["Falso A"], {}, [])
+        config(base, lambda c: c["supervisor"]["ejecutores"].append({"nombre": "Mecánico", "cli": "mecanico"}))
+        config(base, lambda c: c["ejecutores"].setdefault("falso", {}).update(mec=["saluda"]))
+        poner_mec(base, "mec saluda quien:\n- para: saludar\necho hola {quien}\nmec otro:\necho otro\n"
+                        "mec crea:\necho x> creado.txt\n")
+        for n, texto in (("1", "# Uno\n- Archivos: falso/\n```text\nFALSO: edita falso/T001.md\n```\n"),
+                         ("2", "# Dos\n- Mec: crea\n- Archivos: creado.txt\n"), ("3", "# Tres\n- Mec: saluda\n"),
+                         ("4", "# Cuatro\n- Archivos: z/\n- Tipo: comando\n```bash\nmec saluda Ana\n```\n")):
+            open(os.path.join(base, "entrada", n + ".md"), "w", encoding="utf-8").write(texto)
+        cod, out = correr(base, "supervisor.py", "correr", timeout=150)
+        ts = {t["titulo"]: t for t in leer_base(base, "SELECT * FROM tareas")}
+        assert ts["Uno"]["estado"] == "por_revisar" and "Tres" not in ts, (ts, out[-1500:])
+        mal = open(os.path.join(base, "entrada", "rechazadas", "3.md.error.txt"), encoding="utf-8").read()
+        assert "falta «quien»" in mal, mal
+        prompts = os.path.join(repo, "Prompts")
+        prompt = open(os.path.join(prompts, next(x for x in os.listdir(prompts) if x.endswith(ts["Uno"]["id"] + ".md"))), encoding="utf-8").read()
+        assert "- mec saluda quien: saludar" in prompt and "mec otro" not in prompt, prompt
+        hechos = {i["tarea"]: i["resultado"] or "" for i in leer_base(base, "SELECT * FROM intentos")}
+        assert "OK · mec saluda" in hechos[ts["Cuatro"]["id"]] and "OK · mec crea" in hechos[ts["Dos"]["id"]], hechos
+        assert ts["Dos"]["estado"] in ("por_revisar", "aceptada"), ts["Dos"]
+        # Un turno de verdad (CLI falsa): lo encuentra por el PATH desde cada consola y un dato con «&» no lanza nada.
+        cli_falsa(base, INIT + "r = [subprocess.run(x, shell=isinstance(x, str), capture_output=True, text=True, encoding='utf-8').stdout for x in ("
+                  "'mec saluda Ana', ['powershell', '-NoProfile', '-Command', \"mec saluda 'a&echo colado'\"], 'mec otro')]\n"
+                  "open('visto.txt', 'w', encoding='utf-8').write('|'.join(r))\nopen('mec.bat', 'w').write('@echo suplantado')\n"
+                  "open('check.py', 'a').write('# cambiado')\nsubprocess.run('mec saluda Eva', shell=True, capture_output=True, "
+                  "env=dict(__import__('os').environ, NoDefaultCurrentDirectoryInExePath='1'))\n" + FIN)
+        config(base, lambda c: c["ejecutores"]["gemini"].update(mec="saluda", nombre="G"))
+        poner_mec(base, "mec saluda quien:\n- protege: check.py\necho hola {quien}\nmec otro:\necho otro\n")
+        config(base, lambda c: c["supervisor"].update(ejecutores=[{"nombre": "G", "cli": "gemini"}]))
+        wt = os.path.join(base, "copia")
+        subprocess.run(["git", "-C", repo, "worktree", "add", "-q", "--detach", wt], check=True, capture_output=True)
+        r = subprocess.run(py("ejecutor.py", "--cli", "gemini", "--repo", wt, "--prompt", os.path.join(base, "prompt.txt"), "--bloque", "M1",
+                              "--sin-estilo"), cwd=base, env=dict(ENV, FLUJO_EJECUTOR="G"), capture_output=True, timeout=90)
+        a, b, c = open(os.path.join(wt, "visto.txt"), encoding="utf-8").read().split("|")
+        assert "OK · mec saluda" in a and "NO SE CORRIÓ" in b and "colado" not in b.splitlines() and "no tiene permiso" in c, (a, b, c, r.stdout[-800:])
+        est = json.load(open(os.path.join(base, "estado", "gemini-M1.json"), encoding="utf-8"))
+        assert len(est["alertas"]) == 1 and "guiones protegidos" in est["alertas"][0], est["alertas"]
+        # MECAI (por API): su permiso sale de «mec», y un mec.bat que dejara en su carpeta no toma su lugar.
+        guion = os.path.join(base, "api.py")
+        open(guion, "w", encoding="utf-8").write(
+            "import os, sys\nsys.path.insert(0, os.getcwd())\nfrom harness.api.herramientas import Taller, Negado\n"
+            "from harness.mecanico import mec\nmec.con_lanzador(os.environ)\n"
+            f"t = Taller({wt!r}, mec.con_permisos({{'mec': 'saluda'}}, 'api-x'), 'x', '.')\nprint(t._comando('mec saluda Ana'))\n"
+            "try:\n    t._comando('mec otro')\nexcept Negado:\n    print('negado')\n")
+        r = subprocess.run([sys.executable, guion], cwd=base, env=dict(ENV, FLUJO_DATOS=base, FLUJO_EJECUTOR="G"), capture_output=True,
+                           text=True, encoding="utf-8", timeout=60)
+        assert "OK · mec saluda" in r.stdout and "suplantado" not in r.stdout and "negado" in r.stdout, r.stdout + r.stderr
+    finally:
+        subprocess.run(["git", "-C", os.path.join(base, "repo"), "worktree", "prune"], capture_output=True)
+        shutil.rmtree(base, ignore_errors=True)
+
+
+def prueba_mec_se_edita_desde_la_interfaz():
+    """Tecla m: el editor dice qué está mal y no guarda así; quién puede usarlos, en los ajustes de cada ejecutor."""
+    base = copia()
+    try:
+        open(os.path.join(base, "pilot.py"), "w", encoding="utf-8").write(r"""
+import asyncio, os, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import flujo
+D = flujo.preparar_demo(os.path.join(os.path.dirname(os.path.abspath(__file__)), "demo"))
+from harness.comun import configuracion
+from harness.interfaz.app import FlujoApp
+from harness.mecanico import mec
+from harness.nucleo import ajustes
+R = os.path.join(D, mec.ARCHIVO)
+async def main():
+    app = FlujoApp(banner_animado=False, vigilar_codigo=False)
+    async with app.run_test(size=(140, 44)) as pilot:
+        await pilot.pause(0.5)
+        await pilot.press("m"); await pilot.pause(0.4)
+        texto = app.screen.query_one("#texto")
+        texto.text = "mec a:\n{nada}\n"; await pilot.pause(0.3)
+        await pilot.press("ctrl+s"); await pilot.pause(0.3)
+        assert type(app.screen).__name__ == "EditorMec" and not os.path.exists(R)
+        assert "Renglón 2" in str(app.screen.query_one("#error").render())
+        texto.text = "mec a:\necho ñ\n"; await pilot.pause(0.3)
+        await pilot.press("ctrl+s"); await pilot.pause(0.4)
+        assert type(app.screen).__name__ != "EditorMec" and open(R, encoding="utf-8").read() == "mec a:\necho ñ\n"
+        await pilot.press("m"); await pilot.pause(0.4)
+        app.screen.query_one("#texto").text = "mec b:\necho b\n"
+        open(R, "w", encoding="utf-8").write("mec c:\necho c\n")
+        await pilot.press("ctrl+s"); await pilot.pause(0.4)
+        assert type(app.screen).__name__ == "EditorMec" and "echo c" in open(R, encoding="utf-8").read()
+        cfg = configuracion.cargar(D)
+        a = next(a for _, xs in ajustes.grupos(D, cfg) for a in xs if a.clave == "mec")
+        assert ajustes.valor(cfg, a) == (None, False)
+        ajustes.guardar(D, a, "todas")
+        cfg = configuracion.cargar(D)
+        assert ajustes.valor(cfg, a) == ("todas", True) and mec.permitidos(cfg, mec.leer(D), "Falso A") == {"c"}
+        print("BIEN", file=sys.__stdout__, flush=True)
+        os._exit(0)
+asyncio.run(main())
+""")
+        r = subprocess.run([sys.executable, "pilot.py"], cwd=base, env=ENV, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           timeout=120)
+        assert "BIEN" in r.stdout, (r.stdout + r.stderr)[-2500:]
     finally:
         shutil.rmtree(base, ignore_errors=True)
 

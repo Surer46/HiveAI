@@ -143,6 +143,12 @@ def armar(db, tarea, repo, rama_base="main", publicada=""):
         or ["Ninguno."]
 
     alertas = [(i["n"], x) for i in intentos for x in i.get("alertas") or []]
+    guiones = [(n, x) for n, x in alertas if x.startswith("mec ")]
+    alertas = [x for x in alertas if x not in guiones]
+    if guiones:
+        lineas += ["", "## Guiones protegidos que la tarea cambió (revísalo)", "",
+                   "_Un mec los usa para medir o comprobar: si la tarea los cambió, su «OK» puede no valer._", ""]
+        lineas += [f"- Intento {n}: {_celda(x)}" for n, x in guiones]
     if alertas:  # sin esta sección cuando no hay nada: las auditorías anteriores no cambian
         lineas += ["", "## Código que abre otros programas (revísalo)", "",
                    "_Así se rodea una negativa de permisos. Si la tarea no lo necesitaba, no se acepta así._", ""]

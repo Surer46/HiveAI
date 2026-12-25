@@ -82,6 +82,7 @@ import time
 from harness.api import dia, medidas
 from harness.comun import configuracion, memoria, rutas, tiempos, ui
 from harness.ejecutores.adaptadores import adaptador
+from harness.mecanico import mec
 from harness.nucleo import auditoria, publicar
 from harness.nucleo import db as dbmod
 from harness.nucleo import satelites as sat
@@ -501,6 +502,8 @@ class Supervisor:
             return None
         arbol = self._git(self.repo, "rev-parse", f"{self.rama_base}^{{tree}}", check=False).stdout.strip()
         partes = [json.dumps(t["pasos"]), arbol]
+        if any(mec.es_llamada(p) for p in t["pasos"]):  # cambiar mec.txt también cambia lo que corre
+            partes.append(self._leer(os.path.join(self.datos, mec.ARCHIVO)))
         wt = os.path.join(self.wt_dir, slug(s.nombre))
         for x in (cache.get("incluye") if isinstance(cache, dict) else None) or []:
             if x.startswith("env:"):
@@ -850,6 +853,9 @@ class Supervisor:
             partes.append(tarea["descripcion"].strip())
         if tarea.get("archivos"):
             partes.append("Archivos de esta tarea (no toques otros): " + ", ".join(tarea["archivos"]))
+        ordenes = mec.para_encargo(self.cfg, self.datos, s.nombre)
+        if ordenes:
+            partes.append(ordenes)
         partes += self._notas(tarea["id"])
         if n > 1:
             partes.append(self._traspaso(tarea, n, wt))

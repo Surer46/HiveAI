@@ -263,8 +263,12 @@ class Taller:
 
     def _comando(self, command):
         t0 = time.time()
+        from harness.mecanico import mec
+        env = claves.limpiar_entorno(os.environ)
+        if mec.es_llamada(command):  # cmd.exe busca antes en la carpeta: un «mec.bat» del ejecutor no puede tomar su lugar
+            env = dict(env, NoDefaultCurrentDirectoryInExePath="1")
         r = subprocess.run(self.revisar_comando(command), shell=True, cwd=self.raiz, stdin=subprocess.DEVNULL,
-                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=claves.limpiar_entorno(os.environ))
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
         salida = r.stdout.decode("utf-8", "replace").replace("\r\n", "\n").strip()
         if len(salida) > MAX_SALIDA:
             os.makedirs(self.logs, exist_ok=True)

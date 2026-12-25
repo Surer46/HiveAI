@@ -20,6 +20,7 @@ import time
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")))
 from harness.comun import memoria, tiempos, ui  # noqa: E402
+from harness.mecanico import mec  # noqa: E402
 from harness.mecanico.extracto import extracto  # noqa: E402
 
 TOPE = "mecanico.max_min_paso"
@@ -30,12 +31,15 @@ def e(**x):
     print(json.dumps(x, ensure_ascii=False), flush=True)
 
 
-def vigilar(proc, cortado, fin):
+def vigilar(proc, cortado, fin, paso=""):
     """Corta el paso al pasar su tiempo máximo, aunque no escriba nada. El valor se lee cada segundo: un cambio en
     config.json rige también para el paso que ya corre."""
     ini, limite = time.time(), 0
     while not fin.wait(1):
         limite = tiempos.vivo(TOPE, limite)
+        if limite and mec.es_llamada(paso):  # mec corta cada paso: aquí, la suma y la espera de su turno
+            entero = mec.tope(ui.load_config(), os.environ.get("FLUJO_EJECUTOR") or "Mecánico", paso)
+            limite = limite if entero is None else entero
         if limite and time.time() - ini > limite * 60:
             cortado.append(f"[cortado: pasó de {limite:g} min ({TOPE})]")
             ui.matar_arbol(proc)
@@ -54,6 +58,7 @@ def main():
     os.makedirs(os.path.join(datos, "logs"), exist_ok=True)
     salida_path = os.path.join(datos, "logs", f"mecanico-{tarea}-{datetime.datetime.now():%Y%m%d-%H%M%S}.salida.txt")
     t0, codigo, todo, fallo = time.time(), 0, [], ""
+    env = mec.con_lanzador(dict(os.environ))
     e(tipo="init", conv=f"mecanico-{tarea}", modelo="sin IA")
     with open(salida_path, "w", encoding="utf-8", errors="replace") as sal:
         for i, paso in enumerate(pasos):
@@ -61,9 +66,10 @@ def main():
             sal.write(f"$ {paso}\n")
             ini = time.time()
             proc = subprocess.Popen(paso, shell=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                    stdin=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace")
+                                    stdin=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace",
+                                    env=dict(env, NoDefaultCurrentDirectoryInExePath="1") if mec.es_llamada(paso) else env)
             propias, vistas, cortado, fin = [], 0, [], threading.Event()
-            threading.Thread(target=vigilar, args=(proc, cortado, fin), daemon=True).start()
+            threading.Thread(target=vigilar, args=(proc, cortado, fin, paso), daemon=True).start()
             for linea in proc.stdout:
                 sal.write(linea)
                 propias.append(linea.rstrip("\n"))

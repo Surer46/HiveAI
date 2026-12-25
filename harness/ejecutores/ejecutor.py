@@ -33,6 +33,7 @@ import threading
 import time
 
 from harness.comun import configuracion, estilo, rutas, tiempos, ui
+from harness.mecanico import mec
 from harness.ejecutores import adaptadores
 from harness.ejecutores.adaptadores import (  # noqa: F401  (se reexportan: los usan la interfaz y las pruebas)
     ADAPTADORES, IMAGENES, adaptador, clis_disponibles)
@@ -837,7 +838,7 @@ def main():
         ap.error(f"--cli {clave}: no hay adaptador ni «comando» en config.json (hay: {', '.join(clis_disponibles(cfg))})")
     if ui.errores_de_config(cfg):
         sys.exit(ui.errores_de_config(cfg))
-    conf = configuracion.conf_de(cfg, clave, QUIEN)
+    conf = mec.con_permisos(configuracion.conf_de(cfg, clave, QUIEN), clave)
     exe = resolver_exe(conf.get("exe", clave))
     if args.limpiar:
         limpiar(ad, exe, args.limpiar)
@@ -877,8 +878,12 @@ def main():
     contador_imagenes = os.path.join(ESTADO, f"{ad.prefijo}-{args.bloque}.imagenes")
     os.environ["FLUJO_CONTADOR_IMAGENES"] = contador_imagenes  # para el hook de Claude (limite_lecturas.py)
     os.environ["FLUJO_LIMITE_IMAGENES"] = str(adaptadores.LIMITE_IMAGENES)
-    if os.path.exists(contador_imagenes):
-        os.remove(contador_imagenes)
+    avisos_mec = os.path.join(ESTADO, f"{ad.prefijo}-{args.bloque}.mec")  # guiones protegidos que cambió la tarea (mec.py)
+    os.environ.update(FLUJO_MEC_AVISOS=avisos_mec, FLUJO_CARPETA=repo, FLUJO_DATOS=ui.DATOS)
+    mec.con_lanzador(os.environ)
+    for x in (contador_imagenes, avisos_mec):
+        if os.path.exists(x):
+            os.remove(x)
     cmd = ad.comando(exe, prompt, model, effort_flag, args.conv, conf, ajustes)
 
     header(ad, args.bloque, model, effort, os.path.basename(args.prompt), args.conv)
@@ -971,7 +976,10 @@ def main():
     scr.stop = True
     th.join(timeout=1)
     sys.stdout.write("\r\033[K")
-    for tmp in (ajustes, detener_path, contador_imagenes):
+    if os.path.exists(avisos_mec):
+        with open(avisos_mec, encoding="utf-8") as f:
+            acc["alertas"] += [x for x in dict.fromkeys(json.loads(y) for y in f if y.strip()) if x not in acc["alertas"]]
+    for tmp in (ajustes, detener_path, contador_imagenes, avisos_mec):
         try:
             os.remove(tmp)
         except OSError:

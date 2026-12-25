@@ -174,6 +174,13 @@ class Bateria:
         self.env = dict(os.environ)
         extra = [os.path.expandvars(p) for p in conf.get("path_extra", [])]
         self.env["PATH"] = os.pathsep.join(extra + [self.env.get("PATH", "")])
+        self.env["FLUJO_CARPETA"] = repo
+        self.env.pop("FLUJO_EJECUTOR", None)
+        try:
+            from harness.mecanico import mec
+            mec.con_lanzador(self.env)  # las pruebas también pueden ser un mec
+        except OSError:
+            pass
 
     def latido(self, tipo="comando"):
         """Progreso en vivo, con el mismo formato que ejecutor.py."""
@@ -416,6 +423,8 @@ def main():
     tras_arreglos = None
     try:
         bat.esperar(turno, "Esperando turno", tope=ESPERA, avance=avance if fila else None)
+        if fila and fila.tomado:  # un mec pesado que llamen las pruebas no espera el turno que ya tienen
+            bat.env["FLUJO_MEC_TURNOS"] = "pesado"
         # Arreglos automáticos (formateadores, lint --fix): antes de compilar y probar, para que un detalle de formato
         # no cueste un reintento de IA. Lo que cambien entra en el commit de la tarea. Si uno falla, no tumba la
         # batería (las pruebas dirán si importa).

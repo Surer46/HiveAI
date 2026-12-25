@@ -208,6 +208,21 @@ def revisar():
     if usa_mecanico and not (cfg.get("mecanico") or {}).get("permitidos"):
         linea("aviso", "el mecánico corre comandos con tus permisos y solo una lista mínima de prohibidos: define "
                        "«mecanico.permitidos» para negar todo lo que no esté en ella")
+    from harness.mecanico import mec
+    libro = mec.leer(ui.DATOS, cfg.get("recetas"))
+    for r, n, t in libro.errores:
+        linea("mal", f"ajustes/mec.txt, renglón {r}{f' (mec {n})' if n else ''}: {t}")
+    propios = [n for n, m in libro.mecs.items() if m.renglon]
+    if propios:
+        from harness.nucleo import ajustes
+        quienes = {e["nombre"]: mec.lista_de(configuracion.conf_de(cfg, e["cli"], e["nombre"])) for e in ajustes.ejecutores(cfg)}
+        linea("ok", f"mec: {', '.join(sorted(propios))} · los pueden usar: "
+              + (" · ".join(f"{q} ({'todos' if x is True else ', '.join(sorted(x))})" for q, x in quienes.items() if x)
+                 or "solo el orquestador y el mecánico (tecla c, «Órdenes mec»)"))
+        for q, x in quienes.items():
+            sobran = sorted(x - set(libro.mecs)) if x is not True else []
+            if sobran:
+                linea("aviso", f"{q}: no existe «mec {sobran[0]}»")
     from harness.nucleo.comandos import nombres_ejecutores, nombres_sin_ejecutor
     for donde, n in nombres_sin_ejecutor(cfg):
         linea("mal", f"{donde}: «{n}» no es ningún ejecutor y no se aplica (hay: "

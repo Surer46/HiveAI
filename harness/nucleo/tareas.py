@@ -34,7 +34,7 @@ MAX_ENTREGA = 1500  # caracteres de cada renglón de la entrega (una DUDA cortad
 CLAVES_MD = {"ejecutor": "ejecutor", "modelo": "modelo", "esfuerzo": "esfuerzo", "archivos": "archivos",
              "prioridad": "prioridad", "intentos": "max_intentos", "titulo": "titulo", "título": "titulo",
              "tipo": "tipo", "depende de": "depende", "depende": "depende", "contexto": "contexto",
-             "receta": "receta", "verificar": "verificar", "ronda": "ronda", "aunque falle": "aunque_falle"}
+             "receta": "receta", "mec": "receta", "verificar": "verificar", "ronda": "ronda", "aunque falle": "aunque_falle"}
 
 
 BLOQUE_COMANDOS = r"```(?:bash|sh|shell|powershell|ps1|cmd|bat)\s*\n(.*?)\n```"
@@ -74,9 +74,11 @@ def leer_tarea_md(texto):
             t[clave] = v.strip()
     if not t.get("titulo"):
         raise ValueError("falta el título (# ...)")
+    if t.get("receta") and not m and not re.search(r"^\s*[-*]\s*Tipo\s*:", cab, re.M | re.I):
+        t["tipo"] = "comando"  # solo dice qué mec o receta correr: no hace falta repetirlo
     if t["tipo"] == "comando":
         if not t.get("pasos") and not t.get("receta"):
-            raise ValueError("una tarea de comando necesita un bloque ```bash con los pasos o una «- Receta:»")
+            raise ValueError("una tarea de comando necesita un bloque ```bash con los pasos, una «- Mec:» o una «- Receta:»")
     elif not t["descripcion"]:
         raise ValueError("falta el bloque ```text con el prompt")
     return t
@@ -96,6 +98,10 @@ def receta(cfg, nombre):
     """(pasos, cache, verificar) de una receta de config.json. Acepta la forma corta: una lista de pasos."""
     r = (cfg.get("recetas") or {}).get(nombre)
     if r is None:
+        from harness.mecanico import mec
+        nombre = nombre.strip().removeprefix("mec ").strip()
+        if mec.es_mec(cfg, nombre):  # «- Mec: captura aiz»: un mec del proyecto, con sus datos
+            return [f"mec {nombre}"], None, True
         raise ValueError(f"no hay una receta «{nombre}» (hay: {', '.join(cfg.get('recetas') or {}) or 'ninguna'})")
     if isinstance(r, list):
         return list(r), None, False
@@ -116,6 +122,11 @@ def revisar_pasos(cfg, pasos):
         if permitidos and not any(fnmatch.fnmatch(p, x) for x in permitidos):
             return paso
     return None
+
+
+def comprobar_mec(cfg, pasos):
+    from harness.mecanico import mec
+    mec.comprobar_pasos(cfg, pasos)
 
 
 def encolar(base, cfg, t, max_intentos=3, id=None):
@@ -146,6 +157,7 @@ def _encolar(base, cfg, t, max_intentos, id):
         malo = revisar_pasos(cfg, pasos)
         if malo:
             raise ValueError(f"comando no permitido para el mecánico: «{malo}»")
+        comprobar_mec(cfg, pasos)
         ctx = base.agregar(f"Contexto para: {t['titulo']}", "", [f".contexto/{time.time_ns()}"], t.get("prioridad", 0),
                            max_intentos=1, tipo="comando", pasos=pasos, verificar=False)
         depende.append(ctx)
@@ -153,6 +165,7 @@ def _encolar(base, cfg, t, max_intentos, id):
         malo = revisar_pasos(cfg, t.get("pasos") or [])
         if malo:
             raise ValueError(f"comando no permitido para el mecánico: «{malo}»")
+        comprobar_mec(cfg, t.get("pasos") or [])
         return base.agregar(t["titulo"], t.get("descripcion", ""), t.get("archivos") or [], t.get("prioridad", 0),
                             max_intentos=1, tipo="comando", depende=depende, pasos=t["pasos"], cache=t.get("cache"),
                             verificar=t.get("verificar", True), ronda=t.get("ronda"))

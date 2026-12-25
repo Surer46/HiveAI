@@ -84,6 +84,12 @@ def _patrones(cfg, nombre):
 def limite_comando(cfg, nombre, comando):
     """Minutos que puede durar ese comando de ese ejecutor; 0 = sin límite."""
     texto = " ".join(str(comando).split()).lower()
+    if "mec" in texto:
+        from harness.mecanico import mec  # cada paso tiene su límite y lo corta mec: aquí vale la suma
+        if mec.es_llamada(comando):
+            entero = mec.tope(cfg, nombre, comando)
+            if entero is not None:
+                return entero
     for p, v in _patrones(cfg, nombre):
         if fnmatch.fnmatchcase(texto, " ".join(p.split()).lower().replace("[", "[[]")):
             return v

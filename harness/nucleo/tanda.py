@@ -204,6 +204,10 @@ def resumen(base, cfg, t):
            + (f" ({_corto(' | '.join(partes), 200)})" if partes else ""),
            f"  cambio: {cambio or 'sin cambios'}"]
     alertas = [x for i in intentos for x in i.get("alertas") or []]
+    guiones = [x for x in alertas if x.startswith("mec ")]
+    alertas = [x for x in alertas if x not in guiones]
+    if guiones:
+        out.append(f"  ⚑ CAMBIÓ GUIONES PROTEGIDOS: {_corto(' · '.join(dict.fromkeys(guiones)), 400)}")
     if alertas:
         out.append(f"  ⚑ ABRE OTROS PROGRAMAS ({len(alertas)}): {_corto(' · '.join(dict.fromkeys(alertas)), 400)}")
     if negados:

@@ -32,11 +32,12 @@ from textual.css.query import NoMatches
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import (Button, ContentSwitcher, DataTable, Input, Label, Markdown, OptionList, Static,
-                             TabbedContent, TabPane)
+                             TabbedContent, TabPane, TextArea)
 from textual.widgets.option_list import Option
 
 from harness.comun import configuracion, estilo, ui
 from harness.ejecutores import ejecutor
+from harness.mecanico import mec
 from harness.nucleo import ajustes, auditoria, publicar, recarga, tanda
 from harness.nucleo.comandos import _guardar_config, _leer_config, agregar_ejecutor, dar_veredicto, reintentar
 from harness.nucleo.lecciones import decidir_leccion, listar_lecciones
@@ -897,6 +898,70 @@ class NuevaTarea(ModalScreen):
                       "ejecutor": self.query_one("#ejecutor", Input).value.strip() or None})
 
 
+class EditorMec(ModalScreen):
+    """Las órdenes del proyecto (ajustes/mec.txt). No se guarda con errores, ni encima de lo que otro cambió mientras tanto."""
+    BINDINGS = [Binding("escape", "cancelar", "Cancelar"), Binding("ctrl+s", "guardar", "Guardar")]
+
+    def __init__(self, datos):
+        super().__init__()
+        self.ruta = os.path.join(datos, mec.ARCHIVO)
+        self.antes = self._leer()
+
+    def _leer(self):
+        try:
+            with open(self.ruta, encoding="utf-8-sig") as f:
+                return f.read()
+        except FileNotFoundError:
+            return ""
+
+    def compose(self):
+        with Vertical(id="dialogo"):
+            yield Label("Órdenes del proyecto (mec)", classes="titulo")
+            yield Label("Variables arriba («godot = C:/…»). Después, «mec nombre dato:» y sus pasos, uno por renglón, en el orden en "
+                        "que corren. Quién las usa: tecla c.", markup=False)
+            yield TextArea(self.antes, id="texto", show_line_numbers=True, soft_wrap=False)
+            yield Label("", id="error", markup=False)
+            with Horizontal(classes="botones"):
+                yield Button("Guardar (Ctrl+S)", variant="primary", id="ok")
+                yield Button("Cancelar", id="no")
+
+    def on_mount(self):
+        self.query_one("#texto").focus()
+        self._revisar()
+
+    def on_text_area_changed(self, ev):
+        self._revisar()
+
+    def _revisar(self):
+        libro = mec.interpretar(self.query_one("#texto", TextArea).text)
+        self.query_one("#error", Label).update(
+            "  ".join(f"Renglón {r}: {t}." for r, _, t in libro.errores[:2]) if libro.errores else
+            f"Listo: {', '.join('mec ' + libro.mecs[n].firma() for n in libro.mecs)}" if libro.mecs else "Ninguna todavía.")
+        return libro
+
+    def on_button_pressed(self, ev):
+        self.action_guardar() if ev.button.id == "ok" else self.dismiss(None)
+
+    def action_cancelar(self):
+        self.dismiss(None)
+
+    def action_guardar(self):
+        if self._revisar().errores:
+            self.app.notify("Corrige lo que se indica abajo: así no se guarda", severity="warning")
+            return
+        try:
+            if self._leer() != self.antes:
+                raise ValueError("el archivo cambió mientras lo editabas: copia lo tuyo, cierra y vuelve a abrirlo")
+            os.makedirs(os.path.dirname(self.ruta), exist_ok=True)
+            with open(self.ruta + ".tmp", "w", encoding="utf-8") as f:
+                f.write(self.query_one("#texto", TextArea).text.rstrip() + "\n")
+            os.replace(self.ruta + ".tmp", self.ruta)
+        except (OSError, ValueError) as e:
+            self.app.notify(f"No se guardó: {e}", severity="error", timeout=12, markup=False)
+            return
+        self.dismiss(True)
+
+
 class Reasignar(ModalScreen):
     """Reasignación de emergencia: a qué ejecutor pasa la tarea (Enter elige) y, si quieres, por qué."""
     BINDINGS = [Binding("escape", "cancelar", "Cancelar")]
@@ -941,6 +1006,7 @@ AYUDA = """\
 | `l` | responder las lecciones propuestas (o clic en «Para ti») |
 | `k` | MECAI: sumar un ejecutor por API (Anthropic, Gemini, LM Studio…), con su clave y modelo |
 | `c` | ajustes: modelo y tope de cada ejecutor, cuándo se llama al orquestador, topes, tiempos y horario |
+| `m` | mec: las órdenes propias del proyecto, con sus variables y sus pasos en orden |
 | `u` | actualizaciones: si hay una versión nueva de HiveAI en GitHub, qué trae, e instalarla |
 | `g` | publicar en GitHub: dirección del remoto, rama y si lo aceptado sube solo |
 | `p` | pausar o reanudar (lo que corre termina) |
@@ -1190,7 +1256,9 @@ class FlujoApp(App):
                 border-left: tall $apagado; }
     #opciones:focus { border-left: tall $acento; background: $panel-foco; }
     #opciones > .option-list--option-highlighted { background: #1D4ED8; color: #FFFFFF; text-style: bold; }
-    Ajustes #dialogo { width: 110; height: 90%; }
+    Ajustes #dialogo, EditorMec #dialogo { width: 110; height: 90%; }
+    EditorMec TextArea { height: 1fr; margin: 1 0 0 0; background: $fondo; border: none; border-left: tall $apagado; }
+    EditorMec TextArea:focus { border-left: tall $acento; }
     Ajustes #opciones { height: 1fr; max-height: 100%; }
     #dialogo #error { color: #FBBF24; margin: 1 0 0 0; }
     .botones { height: auto; margin: 1 0 0 0; align-horizontal: right; }
@@ -1212,6 +1280,7 @@ class FlujoApp(App):
         Binding("k", "nueva_api", "MECAI"),
         Binding("l", "lecciones", "lecciones"),
         Binding("c", "ajustes", "ajustes"),
+        Binding("m", "mec", "mec"),
         Binding("g", "publicar", "publicar"),
         Binding("u", "actualizar", "actualizar"),
         Binding("p", "pausa", "pausa"),
@@ -1971,6 +2040,10 @@ class FlujoApp(App):
             self.notify(mal, severity="error", timeout=12, markup=False)
             return
         self.push_screen(Ajustes(self.sup.datos))
+
+    def action_mec(self):
+        if not isinstance(self.screen, ModalScreen):
+            self.push_screen(EditorMec(self.sup.datos), lambda r: r and self.notify("Guardado: rige desde la próxima llamada"))
 
     def action_actualizar(self):
         if not isinstance(self.screen, ModalScreen):

@@ -284,6 +284,8 @@ regla:** se usa cuando conviene y se deja de lado cuando la tarea pide precisió
 Classic, donde un recorte puede esconder la causa. Ahí el ejecutor de IA corre sus comandos y ve todo, como siempre.
 
 **Cómo, escribiendo la tarea (ver «El mecánico» en `INSTALAR.md`):**
+- `- Mec: captura aiz`: una orden propia del proyecto (`ajustes/mec.txt`, ver «mec» en `INSTALAR.md`). Lo que se repite en las
+  tareas o en los turnos conviene definirlo ahí: tú lo corres con `flujo.cmd mec <nombre>`, y los ejecutores con permiso, con `mec`.
 - `- Tipo: comando` + bloque ```bash: lo corre el mecánico.
 - `- Depende de: T012`: la tarea de IA recibe el extracto (causa raíz primero) y la ruta de la salida completa.
   Si T012 falla, la que espera no sale y se avisa al orquestador; con `- Aunque falle: sí`, sale igual y recibe el error. Un

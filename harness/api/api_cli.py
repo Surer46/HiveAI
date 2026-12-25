@@ -171,7 +171,8 @@ def main():
     ap.add_argument("--esfuerzo", default="")
     ap.add_argument("--bloque", default="x")
     a = ap.parse_args()
-    conf = configuracion.conf_de(ui.load_config(), a.entrada, os.environ.get("FLUJO_EJECUTOR", ""))
+    from harness.mecanico import mec
+    conf = mec.con_permisos(configuracion.conf_de(ui.load_config(), a.entrada, os.environ.get("FLUJO_EJECUTOR", "")), a.entrada)
     prompt, t0 = sys.stdin.read(), time.time()
     e(tipo="init", conv="", modelo=a.modelo)
     estado, texto, uso = correr(conf, a.modelo, a.esfuerzo, a.bloque, prompt, os.getcwd())

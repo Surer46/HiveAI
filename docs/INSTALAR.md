@@ -199,6 +199,62 @@ La interfaz tiene cuatro pestañas fijas (1 Tablero, 2 Ejecutores, 3 Cola, 4 Aud
 ejecutores tenga el proyecto. En Ejecutores hay una lista con todos; se cambia de uno a otro con `[` y `]`, con la rueda
 del ratón o con un clic. En ventanas angostas, la lista se vuelve un selector de una línea (◀ ▶).
 
+### `mec`: las órdenes propias del proyecto
+
+El motor viene con el harness; cada proyecto define las suyas en `ajustes/mec.txt` (tecla `m`, o a mano) y las llama por su nombre.
+Los pasos corren en el orden en que están escritos y el primero que falla detiene los demás.
+
+```text
+godot = C:/Godot/godot_console.exe
+- falla si aparece: SCRIPT ERROR | Parse Error
+
+mec importar:
+{godot} --headless --path port --import
+
+mec captura escena formato=16:9:
+- para: captura una escena
+- formato: 4:3, 16:9, 16:10
+- turno: pantalla
+- protege: port/captura.gd
+mec importar
+{godot} --path port --script res://captura.gd -- {escena} {formato}
+```
+
+| Quién | Cómo |
+|---|---|
+| Tú o el orquestador | `flujo.cmd mec captura aiz 4:3`. Sin nombre, la lista; `--ver` muestra los pasos sin correrlos |
+| El mecánico (cola) | `- Mec: captura aiz 4:3` en la tarea, `mec captura aiz` como un paso, o en `- Contexto:` |
+| Un ejecutor de IA | `mec captura aiz 4:3`, si tiene permiso: `"mec": "todas"` o `"mec": "captura, importar"` en su archivo, o la tecla `c`. Sin eso, ninguno. Recibe la lista en su encargo |
+
+**En el archivo:**
+- **Variables** (`nombre = valor`, con espacios alrededor del `=`): arriba, antes del primer mec. El harness pone `{carpeta}`,
+  `{proyecto}` y `{datos}`. Para escribir unas llaves tal cual, `{{x}}`.
+- **Datos** que se piden al llamar: después del nombre. `dato=valor` les da un valor por omisión.
+- **`?`** delante de un paso: puede fallar sin parar lo demás. El resultado dice «OK, con 1 fallo permitido: paso 3».
+- **Un mec dentro de otro** es un paso más. Las recetas de `config.json` también se llaman así.
+
+| Opción | Qué hace |
+|---|---|
+| `- para:` | Para qué sirve (lo lee la IA) |
+| `- <dato>: a, b` | Los únicos valores que admite ese dato |
+| `- turno: pantalla` | De uno en uno (abre ventana o usa el teclado) |
+| `- turno: pesado` | Comparte turno con las pruebas de verificación (su `candado`) y espera a que haya memoria |
+| `- protege: port/captura.gd` | Si la tarea cambió ese archivo, lo avisa al correr y en la auditoría. No impide el cambio |
+| `- salida: completa` | Muestra todo. Sin esto: OK o FALLÓ, cada paso con su tiempo y, si falla, los últimos 30 renglones |
+| `- falla si aparece: X \| Y` | El paso falla si su salida trae ese texto, aunque termine con código 0. `nada` la quita |
+| `- límite: 3` | Minutos por paso. Sin esto, `max_min_comando` y sus patrones (en la cola, `mecanico.max_min_paso`) |
+| `- consola: bash` | `cmd` (la de siempre), `bash` (Git Bash) o `powershell` |
+| `- carpeta: proyecto/port` | `tarea` (la copia de quien llama), `proyecto` (la tuya) o una ruta |
+| `- entorno: APPDATA={datos}/godot` | Una variable de entorno por renglón |
+
+Las cinco últimas rigen **desde donde están hacia abajo**: antes del primer paso, para todos. Arriba del archivo, para todos los mec.
+
+- **La salida completa** siempre queda en `logs/mec/`. `mec registro <número> [--buscar TEXTO] [--desde N --renglones M]` la lee.
+- **Seguridad:** quien llama solo da datos, y uno con `&`, `|`, `$`, `%`, comillas, `..` o que empiece con `-` se rechaza. Los pasos
+  pasan por `mecanico.prohibidos`. Un mec que recibe el nombre de un guion corre lo que haya en él: limita sus valores.
+- **El guardián de comandos colgados** cuenta la suma de los pasos y la espera del turno.
+- **Un mec con errores** no se corre; los demás sí. `flujo.cmd revisar` dice el renglón.
+
 ### El mecánico: comandos sin IA (sin tokens)
 
 El harness suma solo un ejecutor «Mecánico» (`mecanico.activo: false` lo quita). Corre comandos de la cola en su

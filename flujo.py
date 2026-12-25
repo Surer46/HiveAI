@@ -20,6 +20,7 @@ r"""HiveAI: punto de entrada único del harness. Lo llama el flujo.cmd del proye
   flujo.cmd tira <salida.png> <imágenes...> [--recorte X,Y,AN,AL]       tira comparativa de capturas (sin IA)
   flujo.cmd esperar                  espera (en segundo plano) a que haya trabajo para el orquestador y lo resume
   flujo.cmd detener <tarea> ["motivo"]                                 para una en curso: queda retenida, con su avance
+  flujo.cmd mec [nombre datos...] [--ver | --completa]                  las órdenes propias del proyecto (ajustes/mec.txt)
   flujo.cmd tanda [entregas] [--espera MIN]                             cada cuántas entregas se llama al orquestador
   flujo.cmd grupo [N] ["motivo"] [--aparte PATRON...]                   cuántas aceptadas se prueban y se publican juntas
   flujo.cmd orquestador --instalar --carpeta <dir>                      hook que mantiene autónomo al orquestador
@@ -223,6 +224,9 @@ def main():
     if nombre in ("esperar", "orquestador", "hook-orquestador"):
         from harness.hooks import orquestador
         sys.exit(orquestador.main(args))
+    if nombre == "mec":
+        from harness.mecanico import mec
+        sys.exit(mec.main(args[1:]))
     if nombre == "tira":
         from harness.mecanico import tira
         sys.exit(tira.main(args[1:]))
@@ -243,7 +247,7 @@ def main():
         return
     if nombre not in SCRIPTS:
         sys.exit(f"«{nombre}» no es un comando del harness. Usa: {', '.join(sorted(set(SCRIPTS)))}, "
-                 f"{', '.join(SUPERVISOR)}, {', '.join(MANTENIMIENTO[:-1])}, tira, esperar, orquestador, pruebas, demo o empaquetar.")
+                 f"{', '.join(SUPERVISOR)}, {', '.join(MANTENIMIENTO[:-1])}, mec, tira, esperar, orquestador, pruebas, demo o empaquetar.")
     modulo = rutas.MODULOS[SCRIPTS[nombre]]
     sys.argv = [modulo] + args[1:]
     runpy.run_module(modulo, run_name="__main__", alter_sys=True)

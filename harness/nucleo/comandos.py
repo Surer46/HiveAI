@@ -18,7 +18,7 @@ from harness.nucleo import db as dbmod
 from harness.nucleo import satelites as sat
 from harness.nucleo.lecciones import decidir_leccion, describir, listar_lecciones, recomendar_leccion
 from harness.nucleo.supervisor import DUDA, SIN_MEMORIA, SIN_TIEMPO, SIN_TURNO, Supervisor
-from harness.nucleo.tareas import (BLOQUE_COMANDOS, aviso_de_tope, encolar, gasto_de_tarea, leer_tarea_md, nombres_ejecutores,
+from harness.nucleo.tareas import (BLOQUE_COMANDOS, aviso_de_tope, comprobar_mec, encolar, gasto_de_tarea, leer_tarea_md, nombres_ejecutores,
                                    pasada_de_tope, receta, revisar_pasos,
                                    resolver_ejecutor, tope_de_tarea)
 
@@ -555,6 +555,7 @@ def reintentar(base, cfg, tid, motivo, quien="orquestador", prompt=None, intento
     malo = revisar_pasos(cfg, pasos or [])
     if malo:
         raise ValueError(f"comando no permitido para el mecánico: «{malo}»")
+    comprobar_mec(cfg, pasos or [])
     if pasada_de_tope(base, cfg, tid) and not ampliar and not solo_verificar:
         raise ValueError(aviso_de_tope(base, cfg, tid))
     limites = cfg.get("limites") or {}
@@ -627,7 +628,7 @@ def leer_correccion(cfg, t, texto):
     """(prompt, pasos) de un archivo corregido: un .md de entrada completo, solo su bloque, o el texto tal cual."""
     if t and t["tipo"] == "comando":
         bloque = re.search(BLOQUE_COMANDOS, texto, re.S)
-        nombre = re.search(r"^\s*[-*]\s*Receta\s*:\s*(\S.*)$", texto, re.M | re.I)
+        nombre = re.search(r"^\s*[-*]\s*(?:Receta|Mec)\s*:\s*(\S.*)$", texto, re.M | re.I)
         pasos = [x.strip() for x in bloque.group(1).splitlines() if x.strip() and not x.strip().startswith("#")] if bloque else \
             receta(cfg, nombre.group(1).strip())[0] if nombre else []
         return texto.strip(), pasos
@@ -1062,7 +1063,7 @@ def main(argv=None):
     g.add_argument("motivo", nargs="?")
     g.add_argument("--ya", action="store_true", help=argparse.SUPPRESS)  # aceptado; ya es el comportamiento
     rc = sub.add_parser("receta", help="encola una receta de config.json para el mecánico (sin IA)")
-    rc.add_argument("nombre")
+    rc.add_argument("nombre", help="una receta, o un mec del proyecto («captura aiz», entre comillas si lleva datos)")
     rc.add_argument("--archivos", nargs="*", default=[])
     rc.add_argument("--depende", nargs="*", default=[])
     st = sub.add_parser("satelite", help="mini harness: registrar un satélite (principal) o unirse como satélite")
