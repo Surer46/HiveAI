@@ -43,6 +43,7 @@ REGLAS_ESTILO = [
 #   {"t": "tool", "id", "nombre", "params"}     empieza una herramienta
 #   {"t": "tool_fin", "id"}                     terminó esa herramienta
 #   {"t": "texto", "delta"} / {"t": "texto_fin"} texto de la IA (por partes) y fin del párrafo
+#   {"t": "arranca", "id"}                      un comando ya anunciado empieza a correr (antes esperaba en fila)
 #   {"t": "negado", "id", "motivo"}             la CLI negó una herramienta por falta de permiso
 #   {"t": "fin", "status", "respuesta", "uso", "duracion", "conv"}   resultado final; status "SUCCESS" si terminó bien
 
@@ -51,6 +52,7 @@ class Adaptador:
     tools = {}        # herramienta -> (etiqueta, símbolo, color)
     edicion = set()   # herramientas que modifican archivos (se miden sus cambios)
     prompt_por_stdin = False
+    comandos_en_fila = False  # los comandos de un mismo mensaje corren uno tras otro, y la CLI anuncia cuándo empieza cada uno
     entrar = ""  # comando con el que el usuario inicia sesión en esa CLI (se le muestra si la sesión venció)
     listar_modelos = None  # argumentos con los que la CLI lista sus modelos («revisar» comprueba el configurado)
 
@@ -181,6 +183,7 @@ class AdaptadorClaude(Adaptador):
     }
     edicion = {"Edit", "MultiEdit", "Write", "NotebookEdit"}
     prompt_por_stdin = True
+    comandos_en_fila = True
     _vistos = set()  # ids de mensajes ya contados en el consumo parcial (un turno por proceso)
     _cuenta = None  # (sesión, consumo y segundos de los resultados anteriores, lo parcial desde el último)
 
@@ -257,6 +260,8 @@ class AdaptadorClaude(Adaptador):
         t = ev.get("type")
         if t == "system" and ev.get("subtype") == "init":
             return [{"t": "init", "conv": ev.get("session_id", ""), "modelo": ev.get("model", "")}]
+        if t == "system" and ev.get("subtype") == "task_started":
+            return [{"t": "arranca", "id": ev.get("tool_use_id")}]
         if t == "system" and ev.get("subtype") == "permission_denied":
             return [{"t": "negado", "id": ev.get("tool_use_id"), "motivo": ev.get("decision_reason") or ev.get("message", "")}]
         msg = ev.get("message")
@@ -414,6 +419,7 @@ class AdaptadorFalso(Adaptador):
              "Edit": ("Edita", "✎", "indigo"), "Agent": ("Agente", "◆", "ia")}
     edicion = {"Edit"}
     prompt_por_stdin = True
+    comandos_en_fila = True
 
     def comando(self, exe, prompt, modelo, esfuerzo, conv, conf, ajustes):
         return [sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "falso_cli.py")]
@@ -434,6 +440,8 @@ class AdaptadorFalso(Adaptador):
                      "padre": ev.get("padre"), "fondo": bool(p.get("run_in_background"))}]
         if t == "tool_fin":
             return [{"t": "tool_fin", "id": ev.get("id"), "padre": ev.get("padre")}]
+        if t == "arranca":
+            return [{"t": "arranca", "id": ev.get("id")}]
         if t == "texto":
             return [{"t": "texto", "delta": ev.get("texto", "")}, {"t": "texto_fin"}]
         if t == "uso":

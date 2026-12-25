@@ -45,9 +45,14 @@ def minimo(cfg):
     return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else MINIMO_MB
 
 
-def falta(cfg):
-    """Por qué no conviene lanzar nada ahora, o ""."""
+def falta(cfg, para_pruebas=False):
+    """Por qué no conviene lanzar nada ahora, o "". Las pruebas pueden pedir más («verificacion.min_memoria_mb»)."""
     m = minimo(cfg)
+    suyo = (cfg.get("verificacion") or {}).get("min_memoria_mb") if para_pruebas else 0
+    if isinstance(suyo, int) and not isinstance(suyo, bool) and suyo > m:
+        libre = libre_mb()
+        return "" if libre is None or libre >= suyo else (
+            f"queda poca memoria virtual para las pruebas ({libre} MB libres; hacen falta {suyo}, verificacion.min_memoria_mb)")
     libre = libre_mb() if m else None
     if libre is None or libre >= m:
         return ""

@@ -3050,7 +3050,7 @@ def prueba_mecanico_comandos_dependencias_contexto_cache_y_arreglos():
             c["verificacion"]["arreglos"] = [f"{py} {formatea}"]
         config(base, ajustar)
         tareas = [("01.md", f"# Compilar\n- Tipo: comando\n```bash\n{py} {salida}\n```\n"),
-                  ("02.md", "# Arreglar\n- Depende de: T001\n- Archivos: falso/T002.md\n```text\nhaz\n```\n"),
+                  ("02.md", "# Arreglar\n- Depende de: T001\n- Aunque falle: sí\n- Archivos: falso/T002.md\n```text\nhaz\n```\n"),
                   ("03.md", f"# Con contexto\n- Contexto: {py} -c \"print('contexto listo')\"\n"
                             "- Archivos: falso/T004.md\n```text\nhaz\n```\n"),
                   ("04.md", "# Prohibido\n- Tipo: comando\n```bash\ngit push origin main\n```\n")]
@@ -3649,6 +3649,277 @@ def prueba_el_orquestador_asigna_el_grupo():
         d.cerrar()
     finally:
         subprocess.run(["git", "-C", os.path.join(base, "repo"), "worktree", "prune"], capture_output=True)
+        shutil.rmtree(base, ignore_errors=True)
+
+
+def prueba_una_dependencia_detenida_retiene_a_la_que_espera():
+    """SXGPC T254/T255: un comando que falló dejaba salir a la que lo esperaba. Y T213: una retenida más atrás, detrás de una ya
+    lista, daba por detenida a una que sí podía salir."""
+    sys.path.insert(0, RAIZ)
+    from harness.nucleo import db as dbmod
+    from harness.nucleo.tareas import encolar, leer_tarea_md
+    d = tempfile.mkdtemp(prefix="flujo-prueba-dep-")
+    try:
+        b = dbmod.abrir(d)
+
+        def ia(titulo, *depende, extra=""):
+            return encolar(b, {}, leer_tarea_md(f"# {titulo}\n- Archivos: {titulo}/\n" + (f"- Depende de: {', '.join(depende)}\n" if depende
+                                                else "") + extra + "```text\nx\n```\n"))
+        mec = encolar(b, {}, leer_tarea_md("# Copia\n- Tipo: comando\n```bash\ncopy a b\n```\n"))
+        espera, igual = ia("a", mec), ia("b", mec, extra="- Aunque falle: sí\n")
+        nieta = ia("c", espera)
+        con = ia("d", extra="- Contexto: git log\n")
+        ctx = b.tarea(con)["depende"][0]
+        b.actualizar(mec, estado="fallida")
+        b.actualizar(ctx, estado="fallida")
+        listas = lambda *xs: [b.dependencias_listas(b.tarea(x)) for x in xs]  # noqa: E731
+        assert listas(espera, igual, nieta, con) == [False, True, False, True]
+        assert b.detenidas() == {espera, nieta} and "que está fallida" in b.motivo_espera(b.tarea(espera))
+        b.actualizar(mec, estado="aceptada")
+        assert listas(espera) == [True] and not b.detenidas()
+        for estado in ("bloqueada", "cancelada"):
+            b.actualizar(espera, estado=estado)
+            assert nieta in b.detenidas(), estado
+        # La retenida está detrás de una por revisar: la última sale.
+        b.actualizar(espera, estado="pendiente")
+        b.poner_meta(f"retenida:{espera}", "su trabajo ya va en la siguiente")
+        ultima = ia("e", nieta)
+        assert b.detenidas() == {espera, nieta, ultima}
+        b.actualizar(nieta, estado="por_revisar")
+        assert b.detenidas() == {espera} and b.siguiente("X", "falso")["id"] in (igual, con, ultima)
+        b.cerrar()
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def prueba_trabajo_ya_hecho_solo_se_verifica():
+    """El turno se cayó sin anotar sus cambios (SXGPC T186): el siguiente no toca nada y se verifica lo que hay. «--solo-verificar»
+    no llama a la IA, y quedarse sin memoria una y otra vez tampoco (T171)."""
+    base = copia()
+    try:
+        proyecto_con_limites(base, ["Falso A"], {}, [("Uno", "FALSO: edita falso/T001.md", ["falso/"])])
+        correr(base, "supervisor.py", "correr", timeout=120)
+        import sqlite3
+
+        def sql(*ordenes):
+            cx = sqlite3.connect(os.path.join(base, "flujo.db"))
+            for o in ordenes:
+                cx.execute(o)
+            cx.commit()
+            cx.close()
+        sql("UPDATE tareas SET estado='pendiente', descripcion='FALSO: no-edita'", "UPDATE intentos SET cambios=NULL, verificacion=NULL")
+        cod, out = correr(base, "supervisor.py", "correr", timeout=120)
+        t = leer_base(base, "SELECT * FROM tareas")[0]
+        assert t["estado"] == "por_revisar" and t["intentos"] == 2 and "no cambió ningún archivo" not in out, (t, out[-1200:])
+        # Una corrección que no se hizo no se da por buena: esa sí estaba verificada.
+        correr(base, "supervisor.py", "veredicto", "T001", "corrige", "falta algo")
+        correr(base, "supervisor.py", "correr", timeout=120)
+        t = leer_base(base, "SELECT * FROM tareas")[0]
+        assert t["estado"] == "bloqueada" and "no cambió ningún archivo" in t["nota"], t
+        cod, out = correr(base, "supervisor.py", "reintentar", "T001", "ya está hecho", "--solo-verificar", "--desde-cero")
+        assert cod and "no va con" in out, out
+        cod, out = correr(base, "supervisor.py", "reintentar", "T001", "ya está hecho", "--solo-verificar")
+        assert cod == 0 and "sin llamar a la IA" in out, out
+        # Las pruebas se quedan sin memoria siempre: dos repeticiones y al orquestador, sin otro turno.
+        open(os.path.join(base, "sinmem.py"), "w").write("raise MemoryError\n")
+        config(base, lambda c: c["verificacion"].update(pruebas=[sys.executable, os.path.join(base, "sinmem.py")]))
+        antes = leer_base(base, "SELECT count(*) n FROM intentos WHERE total>0")[0]["n"]
+        cod, out = correr(base, "supervisor.py", "correr", timeout=180)
+        t = leer_base(base, "SELECT * FROM tareas")[0]
+        assert t["estado"] == "bloqueada" and t["nota"].startswith("las pruebas se quedaron sin memoria: 3 veces"), (t, out[-1500:])
+        assert "la PC se quedó sin memoria" in leer_base(base, "SELECT verificacion v FROM intentos ORDER BY id DESC")[0]["v"]
+        config(base, lambda c: c["verificacion"].update(pruebas=[sys.executable, "check.py"]))
+        correr(base, "supervisor.py", "reintentar", "T001", "ya hay memoria")
+        correr(base, "supervisor.py", "correr", timeout=120)
+        assert leer_base(base, "SELECT * FROM tareas")[0]["estado"] == "por_revisar"
+        assert leer_base(base, "SELECT count(*) n FROM intentos WHERE total>0")[0]["n"] == antes
+        from harness.comun import memoria
+        libre = memoria.libre_mb
+        try:
+            memoria.libre_mb = lambda: 2000
+            cfg = {"supervisor": {"min_memoria_mb": 1000}, "verificacion": {"min_memoria_mb": 2500}}
+            assert not memoria.falta(cfg) and "verificacion.min_memoria_mb" in memoria.falta(cfg, para_pruebas=True)
+        finally:
+            memoria.libre_mb = libre
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+
+
+def prueba_el_guardian_no_cuenta_la_espera_en_fila():
+    """Varios comandos en un mensaje de Claude corren uno tras otro: cada uno cuenta desde que arranca (SXGPC T250)."""
+    sys.path.insert(0, RAIZ)
+    from harness.ejecutores import adaptadores, ejecutor
+    ad = adaptadores.AdaptadorClaude()
+
+    class Pantalla:
+        def __getattr__(self, _):
+            return lambda *a, **k: None
+    pedir = lambda *ids: {"type": "assistant", "message": {"content": [  # noqa: E731
+        {"type": "tool_use", "id": x, "name": "Bash", "input": {"command": f"godot {x}"}} for x in ids]}}
+    arranca = lambda x: {"type": "system", "subtype": "task_started", "tool_use_id": x}  # noqa: E731
+    fin = lambda x: {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": x}]}}  # noqa: E731
+    reloj, cortados = [1000.0], []
+    real = ejecutor.time.time, ejecutor.ui.matar_lanzados_desde, ejecutor._configuracion_viva, ejecutor.ui.matar_arbol
+    ejecutor._configuracion_viva = lambda: {"limites": {"max_min_comando": 2, "max_cuelgues": 0}}
+    ejecutor.ui.matar_lanzados_desde = lambda proc, desde: cortados.append(desde) or True
+    ejecutor.time.time = lambda: reloj[0]
+    try:
+        for avisa in (True, False):  # una CLI que no anuncia el arranque: cuenta desde que terminó el anterior
+            acc, scr = ejecutor.nuevo_acc(""), Pantalla()
+            acc["proc"] = object()
+            ejecutor.procesar(ad, pedir("a", "b", "c", "d"), scr, acc)
+            for x in "abcd":
+                if avisa:
+                    ejecutor.procesar(ad, arranca(x), scr, acc)
+                reloj[0] += 75
+                ejecutor.vigilar_comandos(acc, scr)
+                assert not cortados and x in acc["comandos"], (avisa, x, cortados)
+                ejecutor.procesar(ad, fin(x), scr, acc)
+            assert not acc["comandos"]
+            # Uno que sí se cuelga se corta, y el que sigue empieza de cero.
+            ejecutor.procesar(ad, pedir("e", "f"), scr, acc)
+            if avisa:
+                ejecutor.procesar(ad, arranca("e"), scr, acc)
+            reloj[0] += 121
+            ejecutor.vigilar_comandos(acc, scr)
+            assert len(cortados) == 1 and list(acc["comandos"]) == ["f"], (cortados, acc["comandos"])
+            reloj[0] += 100
+            ejecutor.vigilar_comandos(acc, scr)
+            assert len(cortados) == 1
+            reloj[0] += 30
+            ejecutor.vigilar_comandos(acc, scr)
+            assert len(cortados) == 2 and not acc["comandos"]
+            cortados.clear()
+    finally:
+        ejecutor.time.time, ejecutor.ui.matar_lanzados_desde, ejecutor._configuracion_viva, ejecutor.ui.matar_arbol = real
+
+
+def prueba_un_prompt_muy_largo_va_en_un_archivo():
+    """Windows no abre un programa con más de 32 767 caracteres de argumentos (SXGPC T250): el prompt va en un archivo del worktree,
+    que se quita al terminar. Si aun así no abre, el motivo queda a la vista."""
+    base = copia()
+    try:
+        repo = os.path.join(base, "repo")
+        subprocess.run(["git", "init", "-q", repo], check=True, capture_output=True)
+        cli_falsa(base, INIT + "p = sys.argv[sys.argv.index('-p') + 1]\nt = open('.flujo-encargo.md', encoding='utf-8').read() "
+                               "if '.flujo-encargo.md' in p else p\nopen('visto.txt', 'w').write(f'{len(p)} {len(t)} {t[-5:]}')\n" + FIN)
+        turno = ("ejecutor.py", "--cli", "gemini", "--repo", repo, "--prompt", os.path.join(base, "prompt.txt"), "--sin-estilo")
+        visto = lambda: open(os.path.join(repo, "visto.txt")).read().split()  # noqa: E731
+        for texto, en_archivo in (("corto FINAL", False), ("línea «rara» % & \"x\"\n" * 1800 + "FINAL", True)):
+            open(os.path.join(base, "prompt.txt"), "w", encoding="utf-8").write(texto)
+            correr(base, *turno, "--bloque", "L1")
+            en_linea, leido, final = visto()
+            assert final == "FINAL" and (int(en_linea) < int(leido)) is en_archivo, visto()
+            assert not os.path.exists(os.path.join(repo, ".flujo-encargo.md"))
+            est = json.load(open(os.path.join(base, "estado", "gemini-L1.json"), encoding="utf-8"))
+            assert list(est["cambios"]) == ["visto.txt"] and est["status"] == "SUCCESS", est
+        malo = os.path.join(base, "malo.exe")
+        open(malo, "w").write("no es un programa")
+        config(base, lambda c: c["ejecutores"]["gemini"].update(exe=malo))
+        correr(base, *turno, "--bloque", "L2")
+        est = json.load(open(os.path.join(base, "estado", "gemini-L2.json"), encoding="utf-8"))
+        assert est["status"] == "NO_ARRANCA" and "no se pudo abrir malo.exe" in open(est["respuesta"], encoding="utf-8").read(), est
+        assert "no se pudo abrir malo.exe" in open(est["log"], encoding="utf-8").read()
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+
+
+def prueba_una_a_la_vez_por_cuenta_y_detener_una_tarea():
+    """«limites.a_la_vez»: dos ejecutores de la misma cuenta no trabajan juntos (SXGPC T172). «detener» para una en curso y la deja
+    retenida con su avance."""
+    base = copia()
+    p = None
+    try:
+        proyecto_con_limites(base, ["Falso A", "Falso B"], {"a_la_vez": {"cuenta": 1}},
+                             [("Uno", "FALSO: lento 3", ["a/"]), ("Dos", "FALSO: lento 3", ["b/"])])
+        config(base, lambda c: [e.update(proveedor="Cuenta") for e in c["supervisor"]["ejecutores"]])
+        cod, out = correr(base, "supervisor.py", "correr", timeout=120)
+        orden = [(e["tipo"], e["tarea"]) for e in leer_base(base, "SELECT * FROM eventos ORDER BY id") if e["tipo"] in ("lanzado", "verificando")]
+        assert orden.index(("verificando", "T001")) < orden.index(("lanzado", "T002")), orden
+        assert [t["estado"] for t in leer_base(base, "SELECT * FROM tareas")] == ["por_revisar"] * 2, out[-1000:]
+        sys.path.insert(0, RAIZ)
+        from harness.comun import configuracion
+        from harness.nucleo import ajustes, comandos
+        from harness.nucleo import db as dbmod
+        cfg = configuracion.cargar(base)
+        assert "limites.a_la_vez.cuenta" in [a.clave for _, xs in ajustes.grupos(base, cfg) for a in xs]
+        d = dbmod.abrir(base)
+        d.actualizar("T001", estado="corriendo", asignada="Falso A")
+        d.actualizar("T002", estado="pendiente", ejecutor="Falso B")
+        assert "comparte la cuenta «cuenta» con Falso A" in comandos.motivos_de_espera(d, cfg)["T002"]
+        d.actualizar("T001", estado="aceptada")
+        d.actualizar("T002", estado="cancelada")
+        cod, out = correr(base, "supervisor.py", "detener", "T001")
+        assert cod and "no hay nada que detener" in out, out
+        # Se detiene a mitad: su avance queda en la rama y no vuelve a salir hasta «soltar».
+        open(os.path.join(base, "entrada", "z.md"), "w", encoding="utf-8").write(
+            "# Tres\n- Archivos: c/\n```text\nFALSO: edita c/x.md\nFALSO: lento 60\n```\n")
+        p = subprocess.Popen(py("supervisor.py", "correr"), cwd=base, env=ENV, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        esperar_log(base, "falso-T003-1", "proceso largo")
+        cod, out = correr(base, "supervisor.py", "detener", "T003", "le toca a otra")
+        assert cod == 0 and "queda retenida" in out, out
+        p.wait(timeout=60)  # no le queda nada que lanzar
+        t = d.tarea("T003")
+        assert t["estado"] == "pendiente" and d.meta("retenida:T003") == "le toca a otra" and t["max_intentos"] == 4, t
+        log = subprocess.run(["git", "-C", os.path.join(base, "repo"), "show", "--stat", "--format=%s", "tarea/T003"], capture_output=True,
+                             text=True, encoding="utf-8").stdout
+        assert log.startswith("WIP T003") and "c/x.md" in log, log
+        d.cerrar()
+    finally:
+        if p and p.poll() is None:
+            p.kill()
+        subprocess.run(["git", "-C", os.path.join(base, "repo"), "worktree", "prune"], capture_output=True)
+        shutil.rmtree(base, ignore_errors=True)
+
+
+def prueba_corregir_pasos_y_archivos_de_una_tarea():
+    """«reintentar --prompt» cambia los pasos de una tarea de comando (SXGPC T174, T254), y los archivos se pueden ampliar al pedir una
+    corrección (T182). Descartar limpia lo que quedaba por publicar (T083) y vale para una pendiente."""
+    base = copia()
+    try:
+        proyecto_con_limites(base, ["Falso A"], {}, [("Uno", "uno", ["falso/"])])
+        config(base, lambda c: c["supervisor"]["ejecutores"].append({"nombre": "Mecánico", "cli": "mecanico"}))
+        open(os.path.join(base, "entrada", "m.md"), "w", encoding="utf-8").write(
+            "# Copia\n- Tipo: comando\n- Archivos: x/\n```bash\nno-existe-esta-orden\n```\n")
+        correr(base, "supervisor.py", "correr", timeout=120)
+        ts = {t["titulo"]: t for t in leer_base(base, "SELECT * FROM tareas")}
+        uno, copia_ = ts["Uno"]["id"], ts["Copia"]["id"]
+        assert ts["Copia"]["estado"] == "fallida", ts
+        md = os.path.join(base, "corregido.md")
+        for texto, falla in (("solo texto", "tiene que traer sus pasos"), ("```bash\ngit push origin main\n```", "no permitido")):
+            open(md, "w", encoding="utf-8").write(texto)
+            cod, out = correr(base, "supervisor.py", "reintentar", copia_, "orden mal escrita", "--prompt", md)
+            assert cod and falla in out, out
+        open(md, "w", encoding="utf-8").write("# Copia\n- Tipo: comando\n```bash\n# comentario\necho corregido\n```\n")
+        cod, out = correr(base, "supervisor.py", "reintentar", copia_, "orden mal escrita", "--prompt", md)
+        assert cod == 0 and "  echo corregido" in out and "comentario" not in out, out
+        correr(base, "supervisor.py", "correr", timeout=120)
+        t = leer_base(base, f"SELECT * FROM tareas WHERE id='{copia_}'")[0]
+        assert t["estado"] == "aceptada" and json.loads(t["pasos"]) == ["echo corregido"], t
+        # Por revisar: se amplían sin que cuente como otra entrega; al corregir, en la misma orden.
+        antes = leer_base(base, f"SELECT * FROM tareas WHERE id='{uno}'")[0]
+        cod, out = correr(base, "supervisor.py", "archivos", uno, "falso/", "reglas.gd")
+        t = leer_base(base, f"SELECT * FROM tareas WHERE id='{uno}'")[0]
+        assert cod == 0 and json.loads(t["archivos"]) == ["falso/", "reglas.gd"] and t["actualizada"] == antes["actualizada"], (out, t)
+        assert correr(base, "supervisor.py", "veredicto", uno, "acepta", "bien", "--archivos", "x")[0]
+        cod, out = correr(base, "supervisor.py", "veredicto", uno, "corrige", "toca también las reglas", "--archivos", "falso/", "b.gd")
+        t = leer_base(base, f"SELECT * FROM tareas WHERE id='{uno}'")[0]
+        assert cod == 0 and json.loads(t["archivos"]) == ["falso/", "b.gd"] and t["estado"] == "pendiente", (out, t)
+        sys.path.insert(0, RAIZ)
+        from harness.nucleo import db as dbmod
+        d = dbmod.abrir(base)
+        otra = d.agregar("Otra", "x", ["o/"], depende=[uno])
+        d.poner_meta(f"publicar_pendiente:{uno}", "no pasa las pruebas")
+        d.poner_meta(f"retenida:{uno}", "x")
+        d.poner_meta(f"publicar_pendiente:{copia_}", "sigue aceptada")
+        cod, out = correr(base, "supervisor.py", "veredicto", uno, "descarta", "la entrega otra")
+        assert cod == 0 and f"{otra} dependía" in out and d.tarea(uno)["estado"] == "cancelada", out
+        assert not d.meta(f"publicar_pendiente:{uno}") and not d.meta(f"retenida:{uno}")
+        d.poner_meta(f"publicar_pendiente:{uno}", "de una versión anterior")
+        correr(base, "supervisor.py", "correr", timeout=60)
+        assert not d.meta(f"publicar_pendiente:{uno}") and d.meta(f"publicar_pendiente:{copia_}")
+        d.cerrar()
+    finally:
         shutil.rmtree(base, ignore_errors=True)
 
 

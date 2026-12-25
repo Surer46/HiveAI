@@ -32,7 +32,7 @@ import sys
 import threading
 import time
 
-from harness.comun import configuracion, estilo, tiempos, ui
+from harness.comun import configuracion, estilo, rutas, tiempos, ui
 from harness.ejecutores import adaptadores
 from harness.ejecutores.adaptadores import (  # noqa: F401  (se reexportan: los usan la interfaz y las pruebas)
     ADAPTADORES, IMAGENES, adaptador, clis_disponibles)
@@ -358,7 +358,7 @@ def footer(ok, status, code, duration, tools, usage, resp_rel, diff=None, negado
 def nuevo_acc(conv=""):
     return {"conv_id": conv, "status": "SIN_RESULTADO", "response": "", "usage": {}, "duration": 0.0, "tools": 0,
             "diff": {}, "snap": {}, "edits": {}, "descs": {}, "negados": [], "base": {}, "fondo": {},
-            "comandos": {}, "en_fondo": {}, "cortados": [], "colgados": [], "alertas": []}
+            "comandos": {}, "arrancados": set(), "en_fila": False, "en_fondo": {}, "cortados": [], "colgados": [], "alertas": []}
 
 
 # Guardián de comandos colgados («limites.max_min_comando» de config.json y sus patrones; 0 = sin límite). Un comando de
@@ -424,15 +424,38 @@ def _otro_cuelgue(acc, scr, cfg, motivo):
     return True
 
 
+PROMPT_EN_ARCHIVO = (f"Tu encargo completo está en el archivo «{rutas.ENCARGO}», en la carpeta de trabajo. Léelo entero, hasta el final, "
+                     "antes de hacer nada, y sigue sus instrucciones como si estuvieran aquí. No lo cambies ni lo borres.")
+
+
+def fin_de_comando(acc, cid):
+    """Terminó (o se cortó) ese comando. Los que esperaban detrás de él en la fila empiezan a contar desde ahora."""
+    if cid not in acc["comandos"]:
+        return
+    orden = list(acc["comandos"])
+    acc["comandos"].pop(cid, None)
+    if acc["en_fila"]:
+        for x in orden[orden.index(cid) + 1:]:
+            if x not in acc["arrancados"] and x in acc["comandos"]:
+                acc["comandos"][x] = (time.time(), acc["comandos"][x][1])
+
+
+def espera_en_fila(acc, cid):
+    """¿Todavía no empieza porque hay otro del mismo mensaje delante? (SXGPC T250: cuatro mediciones de 50 s en un mensaje, y las
+    dos últimas se cortaron por «más de 2 min» sin haberlos corrido)."""
+    return acc["en_fila"] and cid not in acc["arrancados"] and next(iter(acc["comandos"]), cid) != cid
+
+
 def vigilar_comandos(acc, scr):
     if "proc" not in acc or not (acc["comandos"] or acc["en_fondo"]):
         return
     cfg, ahora = _configuracion_viva(), time.time()
-    for cid, (inicio, desc) in list(acc["comandos"].items()):
+    for cid in list(acc["comandos"]):
+        inicio, desc = acc["comandos"].get(cid) or (ahora, "")
         limite = tiempos.limite_comando(cfg, QUIEN, desc)
-        if not limite or ahora - inicio < limite * 60:
+        if not limite or ahora - inicio < limite * 60 or espera_en_fila(acc, cid):
             continue
-        acc["comandos"].pop(cid, None)
+        fin_de_comando(acc, cid)
         motivo = f"comando colgado más de {limite:g} min: {fit(desc, 200)}"
         acc["cortados"].append(motivo)
         # Desde 2 s antes del anuncio (algunas CLIs lanzan el comando antes de anunciarlo), pero nunca antes del primer
@@ -596,6 +619,7 @@ def procesar(ad, ev, scr, acc):
                 continue
             if (label == "Comando" and not n.get("fondo") and ad.clave != "mecanico" and padre is None
                     and n.get("id") is not None):
+                acc["en_fila"] = ad.comandos_en_fila
                 acc["comandos"][n["id"]] = (time.time(), describir(params))  # para el guardián de colgados
             if label == "Agente" or n.get("fondo"):
                 acc["fondo"][n["id"]] = {"tipo": "Subagente" if label == "Agente" else "Comando",
@@ -639,8 +663,12 @@ def procesar(ad, ev, scr, acc):
                 acc["snap"][n["id"]] = base
                 acc["edits"][n["id"]] = path
             scr.tool(label, sym, col, describir(params))
+        elif t == "arranca":
+            acc["arrancados"].add(n["id"])
+            if n["id"] in acc["comandos"]:
+                acc["comandos"][n["id"]] = (time.time(), acc["comandos"][n["id"]][1])
         elif t == "tool_fin":
-            acc["comandos"].pop(n["id"], None)
+            fin_de_comando(acc, n["id"])
             f = acc["fondo"].get(n["id"])
             if f is not None and not f["persiste"]:
                 f["fin"] = time.time()  # un comando en segundo plano sigue hasta el final del turno
@@ -876,14 +904,29 @@ def main():
     th = threading.Thread(target=scr.run, daemon=True)
     th.start()
     preparar_base(acc, repo)
+    # Un prompt que va como argumento y no cabe en la línea de comandos (Windows: 32 767 caracteres; cmd.exe, 8 191) va en un
+    # archivo del worktree que la CLI lee. Se quita al terminar, antes de medir los cambios.
+    encargo = ""
+    if not ad.prompt_por_stdin and len(subprocess.list2cmdline(cmd)) > (8000 if exe.lower().endswith((".cmd", ".bat")) else 30000):
+        encargo = os.path.join(repo, rutas.ENCARGO)
+        with open(encargo, "w", encoding="utf-8") as f:
+            f.write(prompt)
+        cmd = ad.comando(exe, PROMPT_EN_ARCHIVO, model, effort_flag, args.conv, conf, ajustes)
     with open(raw_path, "w", encoding="utf-8") as raw:
         acc["raw"] = raw
         raw.write(json.dumps({"event": "ejecutor_inicio", "cli": clave, "repo": repo, "modelo": model,
                               "esfuerzo": effort, "conv": args.conv, "prompt": os.path.basename(args.prompt)},
                              ensure_ascii=False) + "\n")
-        proc = subprocess.Popen(cmd, cwd=repo, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=ad.entorno(conf, ajustes),
-                                stdin=subprocess.PIPE if ad.prompt_por_stdin else subprocess.DEVNULL,
-                                text=True, encoding="utf-8", errors="replace")
+        entrada = subprocess.PIPE if ad.prompt_por_stdin else subprocess.DEVNULL
+        try:
+            proc = subprocess.Popen(cmd, cwd=repo, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=ad.entorno(conf, ajustes),
+                                    stdin=entrada, text=True, encoding="utf-8", errors="replace")
+        except OSError as e:  # el motivo queda en el registro y en el resultado: antes se perdía («SALIDA_1» a secas)
+            motivo = f"no se pudo abrir {os.path.basename(exe)}: {e}"
+            raw.write(json.dumps({"event": "salida_texto", "texto": motivo}, ensure_ascii=False) + "\n")
+            acc["status"], acc["response"] = "NO_ARRANCA", motivo
+            proc = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read(); sys.exit(1)"], stdout=subprocess.PIPE,
+                                    stdin=entrada, text=True, encoding="utf-8")
         acc["proc"] = proc
         try:
             if ad.prompt_por_stdin:
@@ -934,6 +977,8 @@ def main():
         except OSError:
             pass
 
+    if encargo and os.path.exists(encargo):
+        os.remove(encargo)
     usage, duration, status, conv_id = acc["usage"], acc["duration"], acc["status"], acc["conv_id"]
     duration = duration or time.time() - scr.start  # la CLI no la dio (OpenCode): el reloj del harness
     cambios = cambios_del_turno(acc)

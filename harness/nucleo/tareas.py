@@ -34,7 +34,7 @@ MAX_ENTREGA = 1500  # caracteres de cada renglón de la entrega (una DUDA cortad
 CLAVES_MD = {"ejecutor": "ejecutor", "modelo": "modelo", "esfuerzo": "esfuerzo", "archivos": "archivos",
              "prioridad": "prioridad", "intentos": "max_intentos", "titulo": "titulo", "título": "titulo",
              "tipo": "tipo", "depende de": "depende", "depende": "depende", "contexto": "contexto",
-             "receta": "receta", "verificar": "verificar", "ronda": "ronda"}
+             "receta": "receta", "verificar": "verificar", "ronda": "ronda", "aunque falle": "aunque_falle"}
 
 
 BLOQUE_COMANDOS = r"```(?:bash|sh|shell|powershell|ps1|cmd|bat)\s*\n(.*?)\n```"
@@ -64,6 +64,8 @@ def leer_tarea_md(texto):
             t[clave] = int(v.strip())
         elif clave == "contexto":
             t[clave] = [x.strip() for x in v.split(";") if x.strip()]
+        elif clave == "aunque_falle":
+            t[clave] = v.strip().lower() in ("si", "sí", "true", "1")
         elif clave == "verificar":
             t[clave] = v.strip().lower() not in ("no", "false", "0")
         elif clave == "tipo":
@@ -117,6 +119,14 @@ def revisar_pasos(cfg, pasos):
 
 
 def encolar(base, cfg, t, max_intentos=3, id=None):
+    """Encola una tarea y devuelve su id. Con «- Aunque falle: sí», sale aunque falle el comando del que depende."""
+    tid = _encolar(base, cfg, t, max_intentos, id)
+    if t.get("aunque_falle"):
+        base.poner_meta(f"aunque_falle:{tid}", "1")
+    return tid
+
+
+def _encolar(base, cfg, t, max_intentos, id):
     """Encola una tarea leída de entrada/ (o armada por un comando): resuelve recetas, revisa los pasos del mecánico y
     convierte el «Contexto» en una tarea de comando previa de la que depende. Devuelve el id."""
     t = dict(t)

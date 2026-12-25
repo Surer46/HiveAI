@@ -19,6 +19,7 @@ r"""HiveAI: punto de entrada único del harness. Lo llama el flujo.cmd del proye
   flujo.cmd ronda <nombre>           resumen conjunto de las tareas de una ronda («- Ronda:» en la tarea)
   flujo.cmd tira <salida.png> <imágenes...> [--recorte X,Y,AN,AL]       tira comparativa de capturas (sin IA)
   flujo.cmd esperar                  espera (en segundo plano) a que haya trabajo para el orquestador y lo resume
+  flujo.cmd detener <tarea> ["motivo"]                                 para una en curso: queda retenida, con su avance
   flujo.cmd tanda [entregas] [--espera MIN]                             cada cuántas entregas se llama al orquestador
   flujo.cmd grupo [N] ["motivo"] [--aparte PATRON...]                   cuántas aceptadas se prueban y se publican juntas
   flujo.cmd orquestador --instalar --carpeta <dir>                      hook que mantiene autónomo al orquestador
@@ -57,7 +58,7 @@ MANTENIMIENTO = ("revisar", "nuevo-proyecto", "uso", "pausa", "reanudar", "exten
 SUPERVISOR = ("correr", "tarea", "entrada", "asignar", "reactivar", "auditoria", "veredicto", "cola", "respaldar",
               "ejecutor-agregar", "ejecutor-quitar", "cli-agregar", "pendientes", "lecciones", "leccion-aprobar",
               "leccion-descartar", "leccion-recomendar", "clave", "api-agregar", "ordenar-config", "config", "receta", "publicar", "satelite", "cuota", "ronda", "reintentar",
-              "nota", "archivos", "al-dia", "retener", "soltar", "dependencias", "tanda", "grupo", "entregas", "relevo", "ramas")
+              "nota", "archivos", "al-dia", "retener", "soltar", "detener", "dependencias", "tanda", "grupo", "entregas", "relevo", "ramas")
 # Lo que lleva el ZIP (además del flujo.cmd portátil y la marca .portatil, que se generan): el punto de entrada y las
 # carpetas del código, la documentación, la configuración para las CLIs y las pruebas. Nunca datos de un proyecto.
 CARPETAS_ZIP = ("harness", "docs", "config", "pruebas")

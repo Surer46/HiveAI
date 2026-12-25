@@ -10,6 +10,8 @@ import sys
 RAIZ = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 PAQUETE = os.path.join(RAIZ, "harness")
 
+ENCARGO = ".flujo-encargo.md"  # el prompt que no cabe en la línea de comandos, dentro del worktree mientras dura el turno
+
 MODULOS = {
     "ejecutor": "harness.ejecutores.ejecutor",
     "verificar": "harness.verificacion.verificar",

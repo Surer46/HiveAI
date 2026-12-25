@@ -101,6 +101,7 @@ def _vineta(texto):
 
 FALLAN_PRUEBAS = "las pruebas del proyecto fallaron"
 SIN_TURNO = "sin turno para verificar: "  # así empieza la nota de una tarea hecha que no se pudo probar
+SIN_MEMORIA = "las pruebas se quedaron sin memoria: "  # varias veces seguidas: no se sabe si es la PC o la tarea
 SIN_TIEMPO = "las pruebas no terminaron a tiempo: "  # se cortaron dos veces sin que ninguna fallara
 DUDA = "DUDA del ejecutor: "  # así empieza la nota de una tarea que se paró por una duda
 ARRANQUE_FALLIDO_S = 20  # un fallo sin consumo ni cambios en menos de esto es de configuración
@@ -437,6 +438,26 @@ class Supervisor:
         self._liberar(s)
         return True
 
+    def _pruebas_sin_memoria(self, s):
+        """Otra vez sin memoria tras las repeticiones. El trabajo está hecho: llamar a la IA gastaría un turno buscando un fallo
+        que quizá no existe (SXGPC T171). Lo decide el orquestador."""
+        tid = s.tarea["id"]
+        self.db.poner_meta(f"solo_verificar:{tid}", "1")
+        self.db.actualizar(tid, estado="bloqueada", asignada=None, nota=f"{SIN_MEMORIA}{memoria.VECES + 1} veces seguidas",
+                           max_intentos=(self.db.tarea(tid).get("max_intentos") or self.max_intentos) + 1)
+        self._ev("bloqueo", f"{tid}: {SIN_MEMORIA}{memoria.VECES + 1} veces seguidas. Con memoria libre, «flujo.cmd reintentar {tid}» "
+                            "solo la verifica; si es la tarea la que gasta de más, «veredicto … corrige»", tid, s.nombre)
+        self._liberar(s)
+
+    def _cuenta_llena(self, s, sin=None):
+        """¿Ya trabajan a la vez los que admite su cuenta? («limites.a_la_vez»: {"gemini": 1}, por «proveedor»). Verificar no
+        gasta de la cuenta y no cuenta. `sin`: uno que está por soltar su turno."""
+        tope = ((self.cfg.get("limites") or {}).get("a_la_vez") or {}).get(s.proveedor)
+        if not isinstance(tope, int) or isinstance(tope, bool) or tope < 1:
+            return False
+        return sum(x is not s and x is not sin and x.proveedor == s.proveedor and x.fase in ("trabajando", "deteniendo")
+                   for x in self.slots) >= tope
+
     def _sin_memoria(self):
         """Por qué no se lanza nada ahora mismo, o "". Avisa una vez por episodio."""
         if time.time() - self._ult_memoria >= 2:
@@ -465,7 +486,10 @@ class Supervisor:
         if getattr(s, "clave_cache", None) and not est.get("cambios"):
             self.db.poner_meta(f"cache:{s.clave_cache}", json.dumps({"ok": ok, "resultado": resultado},
                                                                     ensure_ascii=False))
-        self._ev("mecanico", f"{tid}: el mecánico terminó · {primera}", tid, s.nombre)
+        esperan = [] if ok else [t["id"] for t in self.db.tareas("pendiente") if tid in (t.get("depende") or [])
+                                 and not self.db.lista_para(t, tid)]
+        self._ev("mecanico", f"{tid}: el mecánico terminó · {primera}"
+                 + (f" · {', '.join(esperan)} espera(n) a que se resuelva" if esperan else ""), tid, s.nombre)
         self._liberar(s)
 
     def _clave_cache(self, s, t):
@@ -565,6 +589,9 @@ class Supervisor:
     def _bucle(self, cada):
         self._ev("supervisor", f"Supervisor en marcha con {len(self.slots)} ejecutor(es): "
                                + ", ".join(f"{s.nombre} ({s.cli})" for s in self.slots))
+        for m in self.db.metas("publicar_pendiente:"):  # descartada o corregida después: ya no hay nada que publicar
+            if (self.db.tarea(m["clave"].split(":", 1)[1]) or {}).get("estado") != "aceptada":
+                self.db.borrar_meta(m["clave"])
         while not self._parar.is_set() and not self.terminado:
             try:
                 self.paso()
@@ -600,6 +627,8 @@ class Supervisor:
                 for s in self.slots:
                     if not s.ocupado and not self.db.sin_cuota(s.nombre) and not self._sin_memoria():
                         t = self.db.siguiente(s.nombre, s.cli, self._archivos_externos)
+                        if t and t["tipo"] == "ia" and self._cuenta_llena(s) and not self.db.meta(f"solo_verificar:{t['id']}"):
+                            continue  # espera a que termine el otro de su misma cuenta
                         if t and t["tipo"] == "ia" and pasada_de_tope(self.db, self.cfg, t["id"]):
                             gasto, tope = self.consumo_tarea(t["id"]), tope_de_tarea(self.db, self.cfg, t["id"])
                             self.db.actualizar(t["id"], estado="bloqueada",
@@ -631,7 +660,7 @@ class Supervisor:
                     self._auditar()
                     self.terminado = True
                     self.motivo_fin = (f"No queda trabajo que pueda salir: {len(pendientes)} tarea(s) retenidas, a la espera "
-                                       "de un veredicto o que se esperan entre sí (flujo.cmd cola)")
+                                       "de un veredicto, de una que se detuvo o que se esperan entre sí (flujo.cmd cola)")
                     self._ev("supervisor", self.motivo_fin)
                 elif self.pausado or self.tope_dia_alcanzado():
                     # Queda trabajo pero no se puede lanzar: el supervisor se detiene con el motivo (la interfaz lo
@@ -783,13 +812,12 @@ class Supervisor:
 
     def _avance_sin_verificar(self, s):
         """El turno no cambió nada, pero ¿queda trabajo de un intento anterior que nunca se probó (se cortó por cuota,
-        por tiempo)? Entonces lo que falta es verificarlo, no otro turno de IA."""
+        por tiempo)? Entonces lo que falta es verificarlo, no otro turno de IA. Lo dice la rama, no lo que se anotó: un turno
+        que se cae no llega a anotar qué cambió (SXGPC T186)."""
         for i in reversed(self.db.intentos(s.tarea["id"])[:-1]):
             if (i.get("verificacion") or "").startswith(("OK", "FALLÓ")):
                 return False
-            if i.get("cambios"):
-                return any(self._avance(s.worktree, s.tarea["id"]))
-        return False
+        return any(self._avance(s.worktree, s.tarea["id"]))
 
     def _soltar_rama(self, rama, wt_nuevo):
         """Si la rama de la tarea sigue abierta en otro worktree (la tuvo otro ejecutor), lo que quedó sin guardar va a
@@ -1214,10 +1242,17 @@ class Supervisor:
             self.db.actualizar(tarea["id"], estado="bloqueada", nota=f"No se pudo preparar el worktree: {e}")
             self._ev("bloqueo", f"{tarea['id']}: no se pudo preparar el worktree ({e})", tarea["id"], s.nombre)
             return
-        if self.db.meta(f"solo_verificar:{tarea['id']}"):
+        pedido = self.db.meta(f"solo_verificar:{tarea['id']}")
+        if pedido:
             self.db.borrar_meta(f"solo_verificar:{tarea['id']}")
             if n > 1 and any(self._avance(wt, tarea["id"])):
                 self._lanzar_verificacion(s, tarea, wt, rama)
+                return
+            if pedido == "pedido":  # se pidió no llamar a la IA
+                self.db.actualizar(tarea["id"], estado="bloqueada", asignada=None, nota="se pidió solo verificarla, pero su rama no "
+                                                                                        "tiene trabajo propio")
+                self._ev("bloqueo", f"{tarea['id']}: se pidió solo verificarla, pero su rama no tiene trabajo propio; no se lanza",
+                         tarea["id"], s.nombre)
                 return
         texto = self._componer_prompt(s, tarea, n, wt)
         self._aviso_costo(s, tarea, texto)
@@ -1339,6 +1374,10 @@ class Supervisor:
                 self._ev("limite", f"{s.nombre}: {s.tarea['id']} superó el tiempo máximo; se detiene", s.tarea["id"],
                          s.nombre)
             return
+        try:  # el encargo que no cupo en la línea de comandos: si al ejecutor lo mataron, no llegó a quitarlo
+            os.remove(os.path.join(s.worktree, rutas.ENCARGO))
+        except (OSError, TypeError):
+            pass
         est = self._leer_estado(s)
         status = est.get("status") or f"SALIDA_{s.proc.returncode}"
         cortados = [{"accion": c, "motivo": "cortado por el guardián de comandos colgados"}
@@ -1371,6 +1410,9 @@ class Supervisor:
                 return
             if tipo == "reasignar":
                 self._pasar_a(s, s.reasignar_a, motivo)
+                return
+            if tipo == "devolver":
+                self._devolver(s, motivo)
                 return
             if tipo == "tope":
                 self.db.actualizar(tid, estado="bloqueada", asignada=None, nota=motivo)
@@ -1484,6 +1526,11 @@ class Supervisor:
             self.db.poner_verificacion(s.intento, f"verificación detenida: reasignada ({s.parada[1]})")
             self._pasar_a(s, s.reasignar_a, s.parada[1])
             return
+        if s.parada and s.parada[0] == "devolver":
+            self.db.poner_verificacion(s.intento, f"verificación detenida: {s.parada[1]}")
+            self.db.poner_meta(f"solo_verificar:{s.tarea['id']}", "1")
+            self._devolver(s, s.parada[1])
+            return
         if s.parada:
             tipo, motivo = s.parada
             self.db.poner_verificacion(s.intento, f"verificación detenida: {motivo}")
@@ -1549,7 +1596,11 @@ class Supervisor:
             self._liberar(s)
         elif est.get("sin_tiempo") and not est.get("sin_memoria") and self._cortada_por_tiempo(s, est["sin_tiempo"]):
             pass
-        elif not (est.get("sin_memoria") and self._repetir_por_memoria(s, "la verificación", verificar=True)):
+        elif est.get("sin_memoria") and self._repetir_por_memoria(s, "la verificación", verificar=True):
+            pass
+        elif est.get("sin_memoria") and s.cli != "satelite":
+            self._pruebas_sin_memoria(s)
+        else:
             self._fallo(s, FALLAN_PRUEBAS, con_duda=True)
 
     # ------------------------------------------------------------------------------------------- entrada y cuota
@@ -1585,9 +1636,12 @@ class Supervisor:
         candidatos = [x for x in self.slots if x is not s and x.nombre not in fuera and not self.db.sin_cuota(x.nombre)
                       and (x.cli == "mecanico") == (s.cli == "mecanico")]  # IA con IA; el mecánico no toma tareas de IA
         por_nombre = {x.nombre: x for x in candidatos}
+        # Uno cuya cuenta ya tiene a otro trabajando solo si no hay más: la tarea tendría que esperarlo.
+        libres = [x for x in candidatos if not self._cuenta_llena(x, sin=s)]
         for n in orden:
-            if n in por_nombre:
+            if n in por_nombre and (por_nombre[n] in libres or not libres):
                 return por_nombre[n]
+        candidatos = libres or candidatos
         candidatos.sort(key=lambda x: x.ocupado)
         return candidatos[0] if candidatos else None
 
@@ -1719,6 +1773,27 @@ class Supervisor:
                      s.nombre)
             return f"{tid}: {s.nombre} → {destino.nombre} (se guarda su avance)"
 
+    def devolver(self, tid, motivo):
+        """Detiene una tarea en curso y la deja en la cola, retenida, con su avance («flujo.cmd detener»)."""
+        with self.lock:
+            s = next((x for x in self.slots if x.tarea and x.tarea["id"] == tid), None)
+            if s is None:
+                raise ValueError("ya no está en curso")
+            if s.cli == "satelite":
+                raise ValueError("la tiene un satélite: se detiene en su máquina")
+            self.detener(s, motivo, "devolver")
+            self._ev("detenido", f"{tid}: {s.nombre} se detiene ({motivo})", tid, s.nombre)
+
+    def _devolver(self, s, motivo):
+        t = self.db.tarea(s.tarea["id"])
+        self._guardar_avance(s, f"antes de detenerla ({motivo})")
+        self.db.poner_meta(f"retenida:{t['id']}", motivo)
+        self.db.actualizar(t["id"], estado="pendiente", asignada=None, nota=f"detenida: {motivo}; su avance está en la rama {t.get('rama')}",
+                           max_intentos=(t.get("max_intentos") or self.max_intentos) + 1)  # no cuenta como fallo
+        self._ev("detenido", f"{t['id']}: detenida y retenida en la cola con su avance; «flujo.cmd soltar {t['id']}» la deja seguir",
+                 t["id"], s.nombre)
+        self._liberar(s)
+
     def _pasar_a(self, s, nombre, motivo):
         """Cierra la reasignación de una tarea que estaba corriendo: guarda el avance y la deja al otro ejecutor."""
         t = self.db.tarea(s.tarea["id"])
@@ -1740,6 +1815,13 @@ class Supervisor:
                 self.reasignar(tid, d.get("ejecutor"), d.get("motivo") or "pedido del orquestador")
             except (ValueError, RuntimeError) as e:
                 self._ev("bloqueo", f"{tid}: no se pudo reasignar ({e})", tid)
+        for p in self.db.metas("pedido_detener:"):
+            self.db.borrar_meta(p["clave"])
+            tid = p["clave"].split(":", 1)[1]
+            try:
+                self.devolver(tid, p["valor"] or "pedido del orquestador")
+            except ValueError as e:
+                self._ev("aviso", f"{tid}: no se detuvo ({e})", tid)
 
     def _auditar(self):
         """Auditoría de cada tarea que se cerró (por revisar, bloqueada, aceptada) y cambió desde la última vez."""

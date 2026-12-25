@@ -212,26 +212,33 @@ class Base:
         return sorted(map(list, grupos))
 
     def detenidas(self):
-        """Las pendientes que no van a salir solas: retenidas, en un ciclo, a la espera de un veredicto o que dependen de
-        una de ellas."""
+        """Las pendientes que no van a salir solas: retenidas, en un ciclo, a la espera de un veredicto, o que dependen de una de
+        ellas o de una que se detuvo. Lo que haya detrás de una dependencia ya lista no cuenta, igual que en siguiente()."""
         quietas = {m["clave"].split(":", 1)[1] for m in self.metas("retenida:")} | {x for c in self.ciclos() for x in c}
         subiendo = {t["id"] for t in self.publicandose()}
         quietas |= {t["id"] for t in self.tareas("pendiente") if self.esperan_veredicto(t)
                     or (self.espera_publicacion(t) and self.espera_publicacion(t) not in subiendo)}
-        return {t["id"] for t in self.tareas("pendiente")
-                if t["id"] in quietas or quietas & self._alcanza(t.get("depende") or [])}
+        esperan = {t["id"]: [d for d in t.get("depende") or [] if not self.lista_para(t, d)] for t in self.tareas("pendiente")}
+        out = {x for x, faltan in esperan.items() if x in quietas or any(
+            (self.tarea(d) or {}).get("estado") in (None, "bloqueada", "fallida", "cancelada") for d in faltan)}
+        while True:
+            mas = {x for x, faltan in esperan.items() if x not in out and out & set(faltan)}
+            if not mas:
+                return out
+            out |= mas
+
+    def lista_para(self, t, dep):
+        """¿Ya puede salir `t` por lo que toca a esa dependencia? Cuando quedó por revisar o aceptada. Un comando que falló solo
+        la libera si es su «Contexto» (el error es justo lo que necesita) o si lo pidió con «- Aunque falle: sí»."""
+        d = self.tarea(dep)
+        if not d:
+            return False
+        if d["estado"] == "fallida" and d["tipo"] == "comando":
+            return bool(self.meta(f"aunque_falle:{t['id']}")) or any(x.startswith(".contexto/") for x in d["archivos"] or [])
+        return d["estado"] in ("por_revisar", "aceptada")
 
     def dependencias_listas(self, t):
-        """¿Terminaron las tareas de las que depende? Una de IA, cuando quedó por revisar o aceptada; una de comando,
-        también si falló (su resultado, con el error, es justo lo que necesita la que espera)."""
-        for dep in t.get("depende") or []:
-            d = self.tarea(dep)
-            if not d:
-                return False
-            listas = ("por_revisar", "aceptada") + (("fallida",) if d["tipo"] == "comando" else ())
-            if d["estado"] not in listas:
-                return False
-        return True
+        return all(self.lista_para(t, d) for d in t.get("depende") or [])
 
     def publicandose(self):
         """Tareas aceptadas que todavía están subiendo (la unión corre las pruebas: minutos). Sus archivos siguen
@@ -260,9 +267,11 @@ class Base:
         if ciclo:
             return f"{' y '.join(ciclo)} se esperan entre sí: ninguna puede arrancar (flujo.cmd dependencias)"
         if not self.dependencias_listas(t):
-            faltan = [d for d in t.get("depende") or [] if (self.tarea(d) or {}).get("estado") not in
-                      ("por_revisar", "aceptada", "fallida")]
-            return f"espera a sus dependencias ({', '.join(faltan)})"
+            faltan = [(d, (self.tarea(d) or {}).get("estado") or "no existe") for d in t.get("depende") or []
+                      if not self.lista_para(t, d)]
+            return "espera a sus dependencias (" + ", ".join(
+                d + (f", que está {e}" if e in ("bloqueada", "fallida") else ", que se descartó" if e == "cancelada" else
+                     ", que no existe" if e == "no existe" else "") for d, e in faltan) + ")"
         if self.espera_publicacion(t):
             return f"espera a que se publique {self.espera_publicacion(t)}: su rama choca con lo ya publicado"
         for a in self.publicandose():

@@ -306,7 +306,9 @@ class PanelEjecutor(Vertical):
             hasta = self.app.sup.db.fuera_hasta(s.nombre)
             filas.append("  " + estilo.pinta("aviso", f"⊘  fuera hasta {hasta} · sus tareas pasan a otro ejecutor"))
         else:
-            filas.append("  " + estilo.pinta("tenue", "○ libre · esperando una tarea de la cola"))
+            filas.append("  " + estilo.pinta("tenue", "○ libre · " + (
+                "el supervisor paró: nada de la cola puede salir (flujo.cmd cola)" if self.app.sup.terminado
+                and self.app.sup.db.tareas("pendiente") else "esperando una tarea de la cola")))
         # El panel ya tiene su relleno: el estado va pegado a su borde, sin sangría propia.
         filas = [x[2:] if x.startswith("  ") else x for x in filas]
         vivo = self.query_one("#vivo", Static)
@@ -1632,7 +1634,8 @@ class FlujoApp(App):
             elif self.sup.db.sin_cuota(s.nombre):
                 sub = f"sus tareas pasan a otro ejecutor · flujo.cmd reactivar {s.nombre}"
             else:
-                sub = "esperando una tarea de la cola"
+                sub = "el supervisor paró: nada de la cola puede salir (flujo.cmd cola)" if self.sup.terminado \
+                    and self.sup.db.tareas("pendiente") else "esperando una tarea de la cola"
             filas.append(estilo.recortar(f"    {estilo.pinta('tenue', '⎿  ' + sub)}", w))
         trabajando = sum(1 for x in self.seguidores if x.slot.ocupado)
         cj.poner(filas, f"Ejecutores · {trabajando} de {len(self.seguidores)} trabajando")

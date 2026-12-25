@@ -253,6 +253,8 @@ class Bateria:
             extra = cortado + (f" · {extra}" if extra else "")
         p = {"paso": clave, "codigo": codigo, "inicio": ini, "fin": ahora(), "resumen": extra,
              "segundos": round(time.time() - t0), "log": os.path.relpath(log, ui.DATOS), "sin_memoria": memoria.fue_por_memoria(codigo, texto)}
+        if p["sin_memoria"]:
+            p["resumen"] = "la PC se quedó sin memoria" + (f" · {extra}" if extra else "")
         if codigo and exe:
             p["fallas"], p["n_fallas"] = (final_de(texto), 0) if resumen is resumen_compilacion \
                 else fallas_pruebas(texto, self.conf)
@@ -401,7 +403,7 @@ def main():
 
     def turno():
         """Por qué todavía no toca, o "" si ya se puede empezar (con el candado a nuestro nombre)."""
-        motivo = (fila.antes() if fila else "") or ocupado(conf) or memoria.falta(ui.load_config())
+        motivo = (fila.antes() if fila else "") or ocupado(conf) or memoria.falta(ui.load_config(), para_pruebas=True)
         return motivo or ("candado" if fila and not fila.tomar() else "")
 
     def avance():

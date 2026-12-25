@@ -157,6 +157,9 @@ cerrar una ronda, o después de una pausa larga.
 
 ## Ordenar la cola
 
+- `flujo.cmd detener <tarea> "motivo"` para una en curso: guarda su avance y la deja retenida, hasta `soltar`.
+- `flujo.cmd veredicto <tarea> descarta "motivo"` cierra también una pendiente cuyo trabajo ya entregó otra; dice cuáles dependían de
+  ella.
 - `flujo.cmd retener <tarea> "motivo"` la deja en la cola sin lanzarla, con el motivo a la vista; `flujo.cmd soltar <tarea>`
   la deja salir.
 - `flujo.cmd dependencias <tarea> [otras...]` cambia de qué depende una pendiente (sin nada, de ninguna). No acepta que dos
@@ -283,6 +286,8 @@ Classic, donde un recorte puede esconder la causa. Ahí el ejecutor de IA corre 
 **Cómo, escribiendo la tarea (ver «El mecánico» en `INSTALAR.md`):**
 - `- Tipo: comando` + bloque ```bash: lo corre el mecánico.
 - `- Depende de: T012`: la tarea de IA recibe el extracto (causa raíz primero) y la ruta de la salida completa.
+  Si T012 falla, la que espera no sale y se avisa al orquestador; con `- Aunque falle: sí`, sale igual y recibe el error. Un
+  `- Contexto:` que falla nunca la retiene.
 - `- Contexto: git log -5 --oneline; ...`: el mecánico lo corre antes del turno.
 - `- Receta: <nombre>` o `flujo.cmd receta <nombre>`: secuencias de `config.json`. La caché va solo si la receta la
   declara.

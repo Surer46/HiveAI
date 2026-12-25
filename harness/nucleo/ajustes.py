@@ -70,6 +70,12 @@ class Ajuste:
         return str(v)
 
 
+def cuentas(cfg):
+    """Las cuentas («proveedor») que comparten varios ejecutores."""
+    todas = [(e.get("proveedor") or "").lower() for e in ejecutores(cfg)]
+    return sorted({c for c in todas if c and "." not in c and todas.count(c) > 1})
+
+
 def _generales(cfg):
     A = Ajuste
     tope = "sin tope"
@@ -98,6 +104,10 @@ def _generales(cfg):
               "reintentarla lo decides tú.", "", "sin límite"),
             A("supervisor.min_memoria_mb", "Memoria libre mínima para lanzar", "entero", memoria.MINIMO_MB, "Memoria virtual. Por "
               "debajo no se lanza nada nuevo hasta que se libere.", "MB", "no se mira"),
+            A("verificacion.min_memoria_mb", "Memoria libre mínima para las pruebas", "entero", 0, "Lo que ocupa tu suite en su peor "
+              "momento. Sin esto, la espera el mínimo de arriba.", "MB", "el de arriba"),
+            *[A(f"limites.a_la_vez.{c}", f"A la vez con la cuenta «{c}»", "entero", 0, "Cuántos de sus ejecutores pueden trabajar al "
+                "mismo tiempo. Verificar no cuenta.", "", "sin límite") for c in cuentas(cfg)],
             A("supervisor.duda_detiene", "Parar si el ejecutor dejó una duda", "si_no", True)]),
         ("Publicación (tecla g para el remoto)", [
             A("publicar.grupo", "Tareas que se publican juntas", "entero", 1, "Hasta cuántas aceptadas se unen y se prueban en una "
