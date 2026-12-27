@@ -186,7 +186,7 @@ class Bateria:
         """Progreso en vivo, con el mismo formato que ejecutor.py."""
         ok = sum(1 for p in self.pasos if p["codigo"] == 0)
         data = {"cli": "verificar", "nombre": "Orquestador", "bloque": f"verificación {self.nombre}",
-                "modelo": "", "esfuerzo": "", "inicio": self.inicio, "actualizado": time.time(), "tipo": tipo,
+                "pid": os.getpid(), "modelo": "", "esfuerzo": "", "inicio": self.inicio, "actualizado": time.time(), "tipo": tipo,
                 "fase": "verificando",
                 "accion": self.accion, "acciones": len(self.pasos), "añadidas": 0, "quitadas": 0, "archivos": 0,
                 "resumen": f"{len(self.pasos)}/{self.total} pasos · {ok} en verde"}

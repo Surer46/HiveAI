@@ -15,6 +15,7 @@ Teclas: 1-4 pestañas · tab/shift+tab siguiente/anterior · [ ] ejecutor · n n
         s detener todo · r reintentar una tarea bloqueada · c ajustes · q salir
 """
 import asyncio
+import functools
 import json
 import os
 import re
@@ -25,6 +26,7 @@ import threading
 import time
 import traceback
 
+from rich.ansi import AnsiDecoder
 from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.binding import Binding
@@ -81,6 +83,23 @@ def tablas_adaptadas(md, ancho):
 
 def ansi(s, ellipsis=True):
     return Text.from_ansi(s, no_wrap=True, overflow="ellipsis" if ellipsis else "crop")
+
+
+@functools.lru_cache(maxsize=6000)
+def _renglon(s):
+    """Un renglón ya interpretado, o None si deja un color abierto para el siguiente."""
+    d = AnsiDecoder()
+    t = d.decode_line(s)
+    return None if d.style else t
+
+
+def ansi_historial(renglones):
+    """Lo mismo que ansi(), sin volver a interpretar los renglones que no cambiaron: el historial llega a 800 y se rehacía entero
+    con cada acción."""
+    partes = [_renglon(x) for x in renglones]
+    if None in partes or any("\n" in x for x in renglones):
+        return ansi("\n".join(renglones))
+    return Text("\n", no_wrap=True, overflow="ellipsis", tab_size=8).join(partes)
 
 
 # ----------------------------------------------------------------------------------------------- seguir un turno
@@ -236,7 +255,7 @@ class Flujo(VerticalScroll):
 
     def poner(self, renglones):
         abajo = self.scroll_y >= self.max_scroll_y - 1
-        self.query_one("#texto", Static).update(ansi("\n".join(renglones)))
+        self.query_one("#texto", Static).update(ansi_historial(renglones))
         if abajo:
             self.call_after_refresh(self.scroll_end, animate=False)
 
@@ -1911,10 +1930,10 @@ class FlujoApp(App):
 
     def _veredicto_de(self, tid):
         """Último veredicto escrito en la auditoría (se lee del archivo, con caché por fecha de modificación)."""
-        path = auditoria.ruta(self.sup.repo, tid)
+        path = self._cache.get("aud-rutas", {}).get(tid)
         try:
             m = os.path.getmtime(path)
-        except OSError:
+        except (OSError, TypeError):
             return "sin auditoría", None
         clave = ("ver", path)
         if self._cache.get(clave, (None,))[0] != m:
@@ -1929,6 +1948,7 @@ class FlujoApp(App):
 
     def _lista_auditorias(self, intentos):
         tabla = self.query_one("#aud-lista", DataTable)
+        self._cache["aud-rutas"] = auditoria.rutas(self.sup.repo)
         filas = []
         for t in self._cache.get("tareas", []):
             hay_veredicto = t["estado"] == "pendiente" and (t.get("nota") or "").startswith("corrección pedida")

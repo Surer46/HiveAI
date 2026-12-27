@@ -53,6 +53,21 @@ def ruta(repo, tarea):
     return previas[-1] if previas else os.path.join(carpeta, f"auditoria-{datetime.date.today().isoformat()}-{tarea}.md")
 
 
+def rutas(repo):
+    """{tarea: su auditoría} de todas, con una sola lectura de la carpeta. ruta() la recorre entera por cada tarea: con cientos,
+    la interfaz gastaba dos tercios de un núcleo en eso (SXGPC 048)."""
+    carpeta, out = os.path.join(repo, "Auditorias"), {}
+    try:
+        nombres = sorted(os.listdir(carpeta))
+    except OSError:
+        return out
+    for x in nombres:
+        m = re.fullmatch(r"auditoria-\d{4}-\d\d-\d\d-(.+)\.md", x)
+        if m:
+            out[m.group(1)] = os.path.join(carpeta, x)
+    return out
+
+
 def veredicto_previo(path):
     try:
         with open(path, encoding="utf-8") as f:

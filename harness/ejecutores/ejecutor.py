@@ -728,7 +728,7 @@ def escribir_vivo(path, ad, bloque, model, effort, scr, acc):
     """Progreso en vivo (lo lee el supervisor como latido y la interfaz para mostrar el turno). Se reescribe cada
     segundo y se borra al terminar; si queda uno viejo (el proceso murió), se ignora porque no se actualiza."""
     data = {"cli": ad.clave, "nombre": ad.nombre, "bloque": bloque, "modelo": model, "esfuerzo": effort,
-            "inicio": scr.start, "actualizado": time.time(), "tipo": scr.kind, "accion": scr.text,
+            "pid": os.getpid(), "inicio": scr.start, "actualizado": time.time(), "tipo": scr.kind, "accion": scr.text,
             "acciones": acc["tools"], "añadidas": sum(v[0] for v in acc["diff"].values()),
             "quitadas": sum(v[1] for v in acc["diff"].values()), "archivos": len(acc["diff"]),
             "tokens": (acc.get("usage") or {}).get("total_tokens"), "imagenes": acc.get("imagenes", 0)}
@@ -736,6 +736,38 @@ def escribir_vivo(path, ad, bloque, model, effort, scr, acc):
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False)
     ui.reemplazar(tmp, path, obligatorio=False)  # un latido perdido no importa; detener el turno, sí
+
+
+class PantallaMuda(Screen):
+    def line(self, s=""):
+        self.nlines += 1
+
+    def rewrite_last(self, s):
+        pass
+
+
+def resultado_del_registro(clave, log):
+    """Lo que dice el registro de un turno cuyo proceso murió sin escribir su resultado: si la CLI alcanzó a terminar, su estado,
+    consumo y respuesta; si no, solo el consumo. {} si no hay nada."""
+    ad = adaptador(clave)
+    acc, scr = nuevo_acc(), PantallaMuda(animate=False)
+    try:
+        with open(log, encoding="utf-8", errors="replace") as f:
+            for ln in f if ad else ():
+                try:
+                    procesar(ad, json.loads(ln), scr, acc)
+                except Exception:  # un renglón a medias o con formato inesperado: el resto se aprovecha
+                    continue
+    except (OSError, TypeError):
+        return {}
+    est = {"uso": acc["usage"]} if acc["usage"] else {}
+    if acc["status"] == "SIN_RESULTADO":
+        return est
+    resp = log[:-len(".jsonl")] + ".md" if log.endswith(".jsonl") else log + ".md"
+    with open(resp, "w", encoding="utf-8") as f:
+        f.write(acc["response"])
+    return {**est, "status": acc["status"], "respuesta": resp, "log": log, "duracion_s": round(acc["duration"], 1),
+            "negados": acc["negados"], "alertas": acc["alertas"], "conversation_id": acc["conv_id"]}
 
 
 # ----------------------------------------------------------------------------------------------- modos
@@ -975,6 +1007,18 @@ def main():
     scr.close_box()
     scr.stop = True
     th.join(timeout=1)
+    # La pantalla ya paró, pero falta medir los cambios (en un repo grande, medio minuto): el latido sigue hasta escribir el
+    # resultado. Sin él, un supervisor reiniciado daba por muerto un turno bien terminado (SXGPC 048).
+    listo = threading.Event()
+
+    def seguir_vivo():
+        while not listo.wait(1):
+            try:
+                os.utime(vivo_path)
+            except OSError:
+                pass
+    cierre = threading.Thread(target=seguir_vivo, daemon=True)
+    cierre.start()
     sys.stdout.write("\r\033[K")
     if os.path.exists(avisos_mec):
         with open(avisos_mec, encoding="utf-8") as f:
@@ -1002,6 +1046,8 @@ def main():
                    "fin": datetime.datetime.now().isoformat(timespec="seconds")}, f, ensure_ascii=False, indent=2)
     # El latido se borra recién con el resultado escrito: quien siga este turno por archivos (un supervisor que se
     # reinició) nunca ve un momento sin latido ni resultado (antes lo daba por muerto mientras se medían los cambios).
+    listo.set()
+    cierre.join(timeout=2)
     try:
         os.remove(vivo_path)
     except OSError:

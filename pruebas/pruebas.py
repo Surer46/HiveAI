@@ -1595,6 +1595,70 @@ asyncio.run(main())
             shutil.rmtree(base, ignore_errors=True)
 
 
+def prueba_un_turno_terminado_no_se_da_por_muerto():
+    """SXGPC 048: tras un reinicio, un turno que ya acabó y tarda en medir sus cambios sigue vivo. Si su proceso muere sin dejar
+    resultado, vale lo que dice su registro; y si no llegó a terminar, se dice eso y no «sin consumo, es configuración»."""
+    def caso(tarea, cambios, reiniciar=False):
+        base, p1 = copia(), None
+        try:
+            proyecto_con_dos_falsos(base, f"# Una\n- Ejecutor: Falso A\n- Archivos: falso/T001.md\n```text\n{tarea}\n```\n")
+            for ruta, antes, despues in cambios:
+                p = os.path.join(base, "harness", *ruta.split("/"))
+                x = open(p, encoding="utf-8").read()
+                assert x.count(antes) == 1, (ruta, antes, x.count(antes))
+                open(p, "w", encoding="utf-8").write(x.replace(antes, despues))
+            if reiniciar:
+                p1 = subprocess.Popen(py("supervisor.py", "correr"), cwd=base, env=ENV, stdout=subprocess.DEVNULL,
+                                      stderr=subprocess.DEVNULL)
+                esperar_log(base, "falso-T001-1", "proceso largo")
+                p1.kill()
+                p1.wait()
+            cod, out = correr(base, "supervisor.py", "correr", timeout=120)
+            return (leer_base(base, "SELECT estado, nota FROM tareas")[0], [x["estado"] for x in leer_base(
+                base, "SELECT estado FROM intentos ORDER BY id")], out)
+        finally:
+            if p1 and p1.poll() is None:
+                p1.kill()
+            subprocess.run(["git", "-C", os.path.join(base, "repo"), "worktree", "prune"], capture_output=True)
+            shutil.rmtree(base, ignore_errors=True)
+    medir = "    cambios = cambios_del_turno(acc)\n"
+    t, it, out = caso("FALSO: lento 6\nx", [("ejecutores/ejecutor.py", medir, "    time.sleep(12)\n" + medir),
+                                            ("nucleo/supervisor.py", "GRACIA = 15", "GRACIA = 4")], reiniciar=True)
+    assert "retoma T001" in out and t["estado"] == "por_revisar" and it == ["SUCCESS"], (t, it, out[-1200:])
+    t, it, out = caso("x", [("ejecutores/ejecutor.py", medir, "    os._exit(9)\n" + medir)])
+    assert t["estado"] == "por_revisar" and it == ["SUCCESS"], (t, it, out[-1200:])
+    t, it, out = caso("x", [("ejecutores/ejecutor.py", "        acc[\"proc\"] = proc\n",
+                             "        acc[\"proc\"] = proc\n        os._exit(9)\n"),
+                            ("nucleo/supervisor.py", "ARRANQUE_FALLIDO_S = 20", "ARRANQUE_FALLIDO_S = 0")])
+    assert t["estado"] == "bloqueada" and "murió sin dejar resultado" in t["nota"] and len(it) == 2, (t, it, out[-1200:])
+    assert "sin consumo" not in out and "configuración" not in t["nota"], out[-1200:]
+
+
+def prueba_la_interfaz_no_recorre_las_auditorias_por_cada_tarea():
+    """SXGPC 048: con cientos de tareas, buscar cada auditoría por separado llenaba un núcleo. Una sola lectura da las mismas, y el
+    historial de un ejecutor se ve igual sin reinterpretar los renglones que no cambiaron."""
+    sys.path.insert(0, RAIZ)
+    from harness.comun import estilo
+    from harness.interfaz import app
+    from harness.nucleo import auditoria
+    repo = tempfile.mkdtemp()
+    try:
+        assert auditoria.rutas(repo) == {}
+        os.makedirs(os.path.join(repo, "Auditorias"))
+        for x in ("2026-01-02-T001", "2026-01-05-T001", "2026-01-03-S-casa-T001", "2026-01-03-T0011"):
+            open(os.path.join(repo, "Auditorias", f"auditoria-{x}.md"), "w").close()
+        open(os.path.join(repo, "Auditorias", "ronda-2026-01-02-T001.md"), "w").close()
+        r = auditoria.rutas(repo)
+        assert set(r) == {"T001", "S-casa-T001", "T0011"} and r["T001"].endswith("01-05-T001.md"), r
+        assert r["T0011"] == auditoria.ruta(repo, "T0011")
+    finally:
+        shutil.rmtree(repo, ignore_errors=True)
+    normal = [estilo.accion("●", "cielo", "Comando", f"uno {i}", estilo.cambios(3, 2)) for i in range(40)] + ["", "sin color"]
+    for renglones in (normal, normal + ["\033[1mabierto", "sigue en negrita"], []):
+        a, b = app.ansi("\n".join(renglones)), app.ansi_historial(renglones)
+        assert a.plain == b.plain and a.spans == b.spans and (a.no_wrap, a.overflow) == (b.no_wrap, b.overflow), renglones[-2:]
+
+
 def prueba_reintento_trae_lo_publicado_y_varias_dependencias():
     """Cada intento parte de una rama al día: un reintento trae lo publicado después de que la tarea naciera, y una tarea con
     varias dependencias de IA trae el trabajo de todas (SXGPC T084: tres reintentos sobre una rama vieja)."""
@@ -1607,7 +1671,9 @@ def prueba_reintento_trae_lo_publicado_y_varias_dependencias():
         git = lambda *a: subprocess.run(["git", "-C", repo, "-c", "user.name=p", "-c", "user.email=p@p", *a],  # noqa: E731
                                         capture_output=True, text=True, encoding="utf-8")
         b = dbmod.abrir(base)
-        uno, dos, tres = (b.agregar(x, "x", [f"{x}.dat"]) for x in ("uno", "dos", "tres"))
+        uno, dos, tres = (b.agregar(x, "x", [f"{x}.dat"], tipo="comando" if x == "dos" else "ia") for x in ("uno", "dos", "tres"))
+        sin_rama = b.agregar("solo mira", "x", [], tipo="comando")  # una de comando sin rama no estorba
+        b.actualizar(sin_rama, estado="aceptada", rama="tarea/no-existe")
         for tid, archivo in ((uno, "a.dat"), (dos, "b.dat")):
             git("checkout", "-q", "-b", f"tarea/{tid}", "main")
             open(os.path.join(repo, archivo), "w").write("x\n")
@@ -1615,7 +1681,7 @@ def prueba_reintento_trae_lo_publicado_y_varias_dependencias():
             git("commit", "-qm", tid)
             b.actualizar(tid, estado="por_revisar", rama=f"tarea/{tid}")
         git("checkout", "-q", "main")
-        b.actualizar(tres, depende=[uno, dos])
+        b.actualizar(tres, depende=[sin_rama, uno, dos])  # «dos» es de comando: su rama también cuenta (SXGPC 046)
         sup = Supervisor(datos=base, cfg=json.load(open(os.path.join(base, "config.json"), encoding="utf-8")), base=b)
         s = sup.slots[0]
         wt, rama = sup._preparar_worktree(s, b.tarea(tres), False)
@@ -3250,10 +3316,23 @@ def prueba_dos_publicaciones_a_la_vez_van_en_fila():
         cod, out = correr(base, "supervisor.py", "correr", timeout=120)
         assert "su publicación se había cortado; se retoma" in out, out[-1200:]
         assert "falso/T003.md" in g("ls-tree", "-r", "--name-only", "main", cwd=remoto).stdout, out[-1200:]
-        # Lo que pasó de verdad: figura como publicada y su código no está.
         sys.path.insert(0, RAIZ)
+        from harness.nucleo import comandos
         from harness.nucleo import db as dbmod
         d = dbmod.abrir(base)
+        # SXGPC 047: la orden «acepta» se corta mientras escribe la auditoría. Ya está en la fila: la toma el supervisor.
+        d.poner_meta("supervisor_atiende", time.time())
+        open(os.path.join(base, "cortada.py"), "w", encoding="utf-8").write(
+            "import json, os\nfrom harness.comun import configuracion\nfrom harness.nucleo import auditoria, comandos, db\n"
+            "auditoria.escribir = lambda *a, **k: os._exit(7)\nb = db.abrir('.')\n"
+            "comandos.dar_veredicto(b, configuracion.cargar('.'), 'T004', 'acepta', 'bien')\n")
+        r = subprocess.run([sys.executable, "cortada.py"], cwd=base, env=dict(ENV, FLUJO_DATOS=base), capture_output=True, text=True)
+        assert r.returncode == 7 and d.tarea("T004")["estado"] == "aceptada", r.stderr[-800:]
+        assert comandos.publicaciones_cortadas(d) == ["T004"], comandos.fila_de_publicacion(d)
+        for x in ("publicar_fila", "publicando"):
+            d.borrar_meta(f"{x}:T004")
+        d.borrar_meta("supervisor_atiende")
+        # Lo que pasó de verdad: figura como publicada y su código no está.
         d.poner_meta("publicada:T004", "publicada en origin/main (371bb92)")
         d.cerrar()
         cod, out = correr(base, "flujo.py", "revisar")

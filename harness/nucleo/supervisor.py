@@ -82,8 +82,9 @@ import time
 from harness.api import dia, medidas
 from harness.comun import configuracion, memoria, rutas, tiempos, ui
 from harness.ejecutores.adaptadores import adaptador
+from harness.ejecutores.ejecutor import resultado_del_registro
 from harness.mecanico import mec
-from harness.nucleo import auditoria, publicar
+from harness.nucleo import auditoria, publicar, turno_unico
 from harness.nucleo import db as dbmod
 from harness.nucleo import satelites as sat
 from harness.nucleo.cuota import (RE_IMAGEN, SIN_SESION_S, es_sin_cuota, es_sin_sesion, hasta_de_cuota, mismo_modelo,
@@ -140,10 +141,19 @@ class Seguimiento:
             return self.returncode
         if os.path.exists(self.vivo):
             self.visto = max(self.visto, os.path.getmtime(self.vivo))
+        if ahora - self.visto >= self.GRACIA and turno_unico.vive(self._pid(), self.visto):
+            return None  # ocupado (midiendo los cambios de un repo grande), pero su proceso sigue: no está muerto
         if ahora - self.visto < self.GRACIA:  # desde el último latido visto, no desde que empezó el turno
             return None
         self.returncode = -1  # sin latido ni resultado: el proceso murió
         return self.returncode
+
+    def _pid(self):
+        try:
+            with open(self.vivo, encoding="utf-8") as f:
+                return json.load(f).get("pid")
+        except (OSError, ValueError):
+            return None
 
 
 class Slot:
@@ -508,6 +518,9 @@ class Supervisor:
             return None
         arbol = self._git(self.repo, "rev-parse", f"{self.rama_base}^{{tree}}", check=False).stdout.strip()
         partes = [json.dumps(t["pasos"]), arbol]
+        # Nace de las ramas de sus dependencias: lo que traen también cambia el resultado.
+        partes += [self._git(self.repo, "rev-parse", "-q", "--verify", f"refs/heads/tarea/{d}", check=False).stdout.strip()
+                   for d in t.get("depende") or []]
         if any(mec.es_llamada(p) for p in t["pasos"]):  # cambiar mec.txt también cambia lo que corre
             partes.append(self._leer(os.path.join(self.datos, mec.ARCHIVO)))
         wt = os.path.join(self.wt_dir, slug(s.nombre))
@@ -705,9 +718,11 @@ class Supervisor:
         if pub["activo"] and self._git(wt, "rev-parse", "--verify", "-q", f"refs/remotes/{remota}",
                                        check=False).returncode == 0:
             desde = remota  # con publicación activa, lo último publicado (el checkout del usuario no se toca)
-        # Las dependencias de IA cuyo trabajo todavía no está en lo publicado: hay que traerlo de su rama.
+        # Las dependencias cuyo trabajo todavía no está en lo publicado: hay que traerlo de su rama. También las de comando: un
+        # guion que cambia archivos deja su rama igual que una IA, y la que esperaba salía sin ellos (SXGPC 046).
         faltan = [(d["id"], d["rama"]) for d in (self.db.tarea(x) for x in tarea.get("depende") or [])
-                  if d and d.get("rama") and d["estado"] in ("por_revisar", "aceptada") and d["tipo"] == "ia"
+                  if d and d.get("rama") and d["estado"] in ("por_revisar", "aceptada")
+                  and self._git(wt, "rev-parse", "--verify", "-q", f"refs/heads/{d['rama']}", check=False).returncode == 0
                   and not publicar.contiene(wt, d["rama"], desde)]
         if reintento and actual == rama:  # reintento en el mismo worktree: se conserva lo que dejó el intento anterior
             self._al_dia(wt, tarea, rama, desde, faltan, pub, reintento=True)
@@ -1390,7 +1405,9 @@ class Supervisor:
             os.remove(os.path.join(s.worktree, rutas.ENCARGO))
         except (OSError, TypeError):
             pass
-        est = self._leer_estado(s)
+        # Sin resultado escrito (su proceso murió), lo que alcanzó a decir está en el registro: si terminó, terminó.
+        est = self._leer_estado(s) or resultado_del_registro(s.cli, s.log)
+        murio = not est.get("status")
         status = est.get("status") or f"SALIDA_{s.proc.returncode}"
         cortados = [{"accion": c, "motivo": "cortado por el guardián de comandos colgados"}
                     for c in est.get("comandos_cortados") or []]
@@ -1451,8 +1468,10 @@ class Supervisor:
             return
         if status != "SUCCESS" and memoria.RE_FALTA.search(texto_fin) and self._repetir_por_memoria(s, "su turno"):
             return
-        if status not in ("SUCCESS", "DETENIDO", "INTERRUMPIDO") and not uso_total and not est.get("cambios") \
-                and float(est.get("duracion_s") or 0) < ARRANQUE_FALLIDO_S:
+        duro = float(est.get("duracion_s") or time.time() - s.inicio)
+        que = "su proceso murió sin dejar resultado" if murio and duro >= ARRANQUE_FALLIDO_S else "falló al arrancar sin consumo"
+        if murio or (status not in ("SUCCESS", "DETENIDO", "INTERRUMPIDO") and not uso_total and not est.get("cambios")
+                     and duro < ARRANQUE_FALLIDO_S):
             # Falló al arrancar, sin consumo ni cambios (un modelo que ya no existe, una CLI mal configurada): es
             # configuración, no trabajo. No gasta intento ni cuenta para la pausa sin avance, y no se repite igual:
             # queda bloqueada con el error para que se corrija y se reintente («flujo.cmd reintentar»).
@@ -1463,16 +1482,18 @@ class Supervisor:
             if veces == 1:  # puede ser un tropiezo de la red: una vez más, sin gastar intento
                 self.db.actualizar(t["id"], estado="pendiente", asignada=None,
                                    max_intentos=(t.get("max_intentos") or self.max_intentos) + 1)
-                self._ev("reintento", f"{t['id']}: {s.nombre} falló al arrancar sin consumo ({detalle[:120]}); se "
+                self._ev("reintento", f"{t['id']}: {s.nombre}: {que} ({detalle[:120]}); se "
                                       "prueba una vez más sin gastar intento", t["id"], s.nombre)
                 self._liberar(s)
                 return
             self.db.borrar_meta(f"arranque:{t['id']}")
             self.db.actualizar(t["id"], estado="bloqueada", asignada=None,
                                max_intentos=(t.get("max_intentos") or self.max_intentos) + 1,
-                               nota=f"falló al arrancar (configuración, no gastó intento): {detalle}")
-            self._ev("bloqueo", f"{t['id']}: {s.nombre} falló al arrancar sin consumo ({detalle[:120]}); es "
-                                "configuración: corrígela y «flujo.cmd reintentar» (no gastó intento)", t["id"], s.nombre)
+                               nota=f"falló al arrancar (configuración, no gastó intento): {detalle}" if "arrancar" in que else
+                               f"{que} dos veces (no gastó intento): {detalle}. Su avance está en la rama")
+            self._ev("bloqueo", f"{t['id']}: {s.nombre}: {que} ({detalle[:120]}); " + (
+                "es configuración: corrígela y " if "arrancar" in que else "su avance sigue en la rama: revísalo y ")
+                + "«flujo.cmd reintentar» (no gastó intento)", t["id"], s.nombre)
             self._liberar(s)
             return
         if status != "SUCCESS":

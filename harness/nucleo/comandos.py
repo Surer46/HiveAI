@@ -416,6 +416,9 @@ def dar_veredicto(base, cfg, tid, decision, motivo, quien="orquestador", avisar=
             base.borrar_meta(f"{clave}:{tid}")
     if decision == "acepta" and publicar.lista_para_publicar(cfg, repo)[0]:
         base.poner_meta(f"publicando:{tid}", time.time())  # antes de aceptarla: nadie toma sus archivos mientras sube
+        # Y ya en la fila, a nombre de este proceso: si lo cortan antes de terminar (un plazo de la terminal), el supervisor la
+        # toma. Antes entraba al final y una orden cortada la dejaba «publicando» sin que nadie la subiera (SXGPC 047).
+        _a_la_fila(base, tid, os.getpid())
     base.actualizar(tid, **cambio)
     t = base.tarea(tid)  # la auditoría refleja el estado nuevo; la sección del veredicto se conserva
     base.evento("veredicto", f"{tid}: {auditoria.DECISIONES[decision].lower()} ({quien}) · {motivo}", tid)
@@ -423,7 +426,10 @@ def dar_veredicto(base, cfg, tid, decision, motivo, quien="orquestador", avisar=
     if decision == "acepta" and publicar.lista_para_publicar(cfg, repo)[0] and (not subir or supervisor_atiende(base)):
         a_la_fila = True
     elif decision == "acepta":
-        extra = " · " + publicar_tarea(base, cfg, tid, avisar)
+        try:
+            extra = " · " + publicar_tarea(base, cfg, tid, avisar)
+        finally:
+            _soltar_fila(base, tid)
     elif decision == "descarta":
         limpiar_remota(base, cfg, tid)
         esperan = [x["id"] for x in base.tareas("pendiente") if tid in (x.get("depende") or [])]
@@ -432,8 +438,12 @@ def dar_veredicto(base, cfg, tid, decision, motivo, quien="orquestador", avisar=
     else:
         extra = f" · {_medida(motivo)}" + (f" → {ejecutor}" if ejecutor else "") + (
             f" · archivos: {', '.join(archivos)}" if archivos else "") + _aun_no_sale(base, tid) + aviso_si_no_corre(base)
-    if decision != "acepta" or not base.meta(f"publicada:{tid}"):  # publicada: la que se subió ya es la definitiva
-        path = auditoria.escribir(base, base.tarea(tid), repo, rama_base)
+    try:
+        if decision != "acepta" or not base.meta(f"publicada:{tid}"):  # publicada: la que se subió ya es la definitiva
+            path = auditoria.escribir(base, base.tarea(tid), repo, rama_base)
+    except Exception:
+        _soltar_fila(base, tid)  # si no, quedaría a nombre de un proceso vivo (la interfaz) que no la va a subir
+        raise
     base.poner_meta(f"auditada:{tid}", repr(base.tarea(tid)["actualizada"]))
     if a_la_fila:  # lo último: desde aquí la puede tomar otro proceso
         antes = [x[0] for x in fila_de_publicacion(base) if x[0] != tid]
@@ -452,6 +462,12 @@ def _a_la_fila(base, tid, pid=""):
     """Un lugar en la fila de publicación, el que ya tenía si lo tenía. Sin `pid` no la sube nadie todavía."""
     desde = next((x[1] for x in fila_de_publicacion(base) if x[0] == tid), time.time())
     base.poner_meta(f"publicar_fila:{tid}", json.dumps({"desde": desde, "pid": pid}))
+
+
+def _soltar_fila(base, tid):
+    """Si sigue en la fila a nombre de este proceso, que la pueda subir otro."""
+    if any(x[0] == tid and x[2] == os.getpid() for x in fila_de_publicacion(base)):
+        _a_la_fila(base, tid)
 
 
 def _publicacion_vista(base, tid):
