@@ -4050,6 +4050,177 @@ def prueba_una_a_la_vez_por_cuenta_y_detener_una_tarea():
         shutil.rmtree(base, ignore_errors=True)
 
 
+def _caso_nota_ya(tarea, cambios=(), antes=None):
+    """(copia, base abierta, supervisor corriendo) con T001 a mitad de un turno largo y otra detrás que quiere el mismo ejecutor."""
+    sys.path.insert(0, RAIZ)
+    from harness.nucleo import db as dbmod
+    base = copia()
+    proyecto_con_limites(base, ["Falso A"], {}, [("Uno", tarea, ["a/"]), ("Dos", "dos", ["a/"])])
+    for ruta, viejo, nuevo in cambios:
+        p = os.path.join(base, "harness", *ruta.split("/"))
+        x = open(p, encoding="utf-8").read()
+        assert x.count(viejo) == 1, (ruta, viejo, x.count(viejo))
+        open(p, "w", encoding="utf-8").write(x.replace(viejo, nuevo))
+    if antes:
+        antes(base)
+    p = subprocess.Popen(py("supervisor.py", "correr"), cwd=base, env=ENV, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return base, dbmod.abrir(base), p
+
+
+def _cerrar_caso(base, b, p):
+    vivo = os.path.join(base, "estado", "falso-T001.vivo.json")
+    if p.poll() is None:
+        p.kill()
+        p.wait()
+    if os.path.exists(vivo):
+        try:
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(json.load(open(vivo, encoding="utf-8"))["pid"])], capture_output=True)
+        except ValueError:
+            pass
+    b.cerrar()
+    subprocess.run(["git", "-C", os.path.join(base, "repo"), "worktree", "prune"], capture_output=True)
+    shutil.rmtree(base, ignore_errors=True)
+
+
+def _pid_de(base):
+    for _ in range(50):
+        try:
+            return json.load(open(os.path.join(base, "estado", "falso-T001.vivo.json"), encoding="utf-8"))["pid"]
+        except (OSError, ValueError):
+            time.sleep(0.2)
+    raise AssertionError("sin latido de T001")
+
+
+def prueba_nota_ya_cambia_el_encargo_en_una_orden():
+    """SXGPC 049: «nota --ya» detiene, guarda el avance y relanza con la nota al principio del prompt, sin gastar intento. Repetirla, o
+    dos a la vez, no lanza dos ejecutores ni pierde ninguna nota."""
+    base, b, p = _caso_nota_ya("FALSO: edita a/x.md\nFALSO: lento 90")
+    try:
+        from harness.nucleo import turno_unico
+        esperar_log(base, "falso-T001-1", "proceso largo")
+        pid1 = _pid_de(base)
+        cod, out = correr(base, "flujo.py", "nota", "T001", "usa el azul")
+        assert cod == 0 and out.strip().endswith("«flujo.cmd nota T001 --ya»"), out
+        assert b.tarea("T001")["intentos"] == 1
+        cod, out = correr(base, "flujo.py", "nota", "T001", "pon plataformas", "--ya", timeout=120)
+        assert cod == 0 and "T001 relanzada (intento 2) con tu nota; conserva 1 archivo cambiado" in out, out
+        t, its = b.tarea("T001"), b.intentos("T001")
+        assert t["estado"] == "corriendo" and t["max_intentos"] - t["intentos"] == 2 and len(its) == 2, t  # no gastó uno
+        assert not b.meta("reintentos:T001") and int(b.meta("racha_sin_avance") or 0) == 0
+        assert its[0]["estado"] == "DETENIDO" and not its[1]["fin"] and b.tarea("T002")["intentos"] == 0, its
+        pid2 = _pid_de(base)
+        assert pid2 != pid1 and not turno_unico.vive(pid1) and turno_unico.vive(pid2), (pid1, pid2)
+        prompt = open(its[1]["prompt"], encoding="utf-8").read().split("```text\n", 1)[1]
+        assert prompt.startswith("CAMBIO PEDIDO A MITAD DE TRABAJO en T001") and "Manda sobre el encargo" in prompt, prompt[:400]
+        assert prompt.index("usa el azul") < prompt.index("pon plataformas") < prompt.index("TAREA: T001"), prompt[:900]
+        assert os.path.exists(os.path.join(base, "wt", "falso-a", "a", "x.md"))  # su avance sigue ahí
+        # Otra vez sin nada nuevo: no lo corta. Dos a la vez: un solo ejecutor y las cuatro notas.
+        cod, out = correr(base, "flujo.py", "nota", "T001", "--ya")
+        assert cod == 0 and "el intento 2, en curso, ya tiene esa nota" in out and len(b.intentos("T001")) == 2, out
+        ps = [subprocess.Popen(py("flujo.py", "nota", "T001", x, "--ya"), cwd=base, env=ENV, stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace") for x in ("nota tres", "nota cuatro")]
+        outs = [x.communicate(timeout=120)[0] for x in ps]
+        assert [x.returncode for x in ps] == [0, 0], outs
+        its = b.intentos("T001")
+        ultimo = open(its[-1]["prompt"], encoding="utf-8").read()
+        assert all(x in ultimo for x in ("usa el azul", "pon plataformas", "nota tres", "nota cuatro")), (outs, ultimo[:900])
+        assert [bool(x["fin"]) for x in its] == [True] * (len(its) - 1) + [False] and len(its) in (3, 4), its
+        t = b.tarea("T001")
+        assert t["max_intentos"] - t["intentos"] == 2 and not turno_unico.vive(pid2) and turno_unico.vive(_pid_de(base)), t
+        cod, out = correr(base, "flujo.py", "reintentar", "T001", "x")
+        assert cod and "nota T001" in out and "--ya" in out, out
+        for orden in ("nota", "detener", "reintentar"):
+            assert "Cuál usar" in " ".join(correr(base, "flujo.py", orden, "--help")[1].split()), orden
+    finally:
+        _cerrar_caso(base, b, p)
+
+
+def prueba_nota_ya_no_corta_lo_que_verifica_o_se_publica():
+    """SXGPC 049: con las pruebas corriendo o subiendo, «--ya» lo dice y guarda la nota, sin cortar nada."""
+    def lenta(base):
+        open(os.path.join(base, "lenta.py"), "w").write("import time\ntime.sleep(12)\nprint('1 passed')\n")
+        config(base, lambda c: c["verificacion"].update(pruebas=[sys.executable, os.path.join(base, "lenta.py")]))
+    base, b, p = _caso_nota_ya("FALSO: edita a/x.md", antes=lenta)
+    try:
+        esperar_evento(base, "T001: verificando", 60)
+        cod, out = correr(base, "flujo.py", "nota", "T001", "más alto", "--ya")
+        assert cod == 0 and "está verificando: no se corta" in out and "corrige" in out, out
+        assert json.loads(b.meta("notas_ya:T001")) == ["más alto"] and b.tarea("T001")["estado"] == "verificando"
+        esperar_evento(base, "T001: pruebas en verde", 60)
+        assert len(b.intentos("T001")) == 1 and b.tarea("T001")["estado"] == "por_revisar"
+        cod, out = correr(base, "flujo.py", "nota", "T001", "x", "--ya")
+        assert cod and "corrige" in out, out
+        b.actualizar("T001", estado="aceptada")
+        b.poner_meta("publicando:T001", time.time())
+        cod, out = correr(base, "flujo.py", "nota", "T001", "otro color", "--ya")
+        assert cod == 0 and "se está publicando: no se corta" in out and "otro color" in b.meta("notas_ya:T001"), out
+        assert b.tarea("T001")["estado"] == "aceptada" and b.meta("publicando:T001"), b.tarea("T001")
+    finally:
+        _cerrar_caso(base, b, p)
+
+
+def prueba_nota_ya_con_un_ejecutor_que_no_para():
+    """SXGPC 049: si no se detiene a tiempo, no se lanza otro encima: se avisa y queda retenida, con la nota guardada."""
+    base, b, p = _caso_nota_ya("FALSO: edita a/x.md\nFALSO: lento 90", [
+        ("ejecutores/ejecutor.py", "motivo = ui.motivo_para_detener(cfg, detener_path)", "motivo = ''"),
+        ("nucleo/supervisor.py", "PLAZO_CAMBIO_S = 90", "PLAZO_CAMBIO_S = 3")])
+    try:
+        esperar_log(base, "falso-T001-1", "proceso largo")
+        pid = _pid_de(base)
+        cod, out = correr(base, "flujo.py", "nota", "T001", "pon plataformas", "--ya", timeout=60)
+        assert cod and "no se detuvo en 3 s" in out and "no se lanza otro encima" in out and "soltar T001" in out, out
+        cod, out = correr(base, "flujo.py", "nota", "T001", "y otra", "--ya", timeout=60)
+        assert cod and "ya se estaba deteniendo" in out, out
+        # Un «detener» pedido mientras se relanzaba manda, y la orden que esperaba se entera en el acto.
+        from harness.comun import configuracion
+        from harness.nucleo.supervisor import Supervisor
+        sup = Supervisor(datos=base, cfg=configuracion.cargar(base), base=b)
+        s = sup.slots[0]
+        s.tarea, s.parada = b.tarea("T001"), ("cambio", "x")
+        sup._guardar_slot = lambda s: None
+        b.poner_meta("cambio_ya:T001", "1")
+        sup.detener(s, "que espere", "devolver")
+        assert s.parada[0] == "devolver" and not b.meta("cambio_ya:T001") and "que espere" in b.meta("respuesta_ya:T001")
+        assert len(b.intentos("T001")) == 1 and "no se detuvo" in b.meta("retenida:T001") and _pid_de(base) == pid
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(pid)], capture_output=True)  # por fin para
+        esperar_evento(base, "T001: detenida y retenida", 60)
+        time.sleep(1.5)
+        t = b.tarea("T001")
+        assert t["estado"] == "pendiente" and len(b.intentos("T001")) == 1 and b.meta("retenida:T001"), t
+        assert json.loads(b.meta("notas_ya:T001")) == ["pon plataformas", "y otra"], b.meta("notas_ya:T001")
+    finally:
+        _cerrar_caso(base, b, p)
+
+
+def prueba_reintentar_prompt_cambia_el_encargo_de_una_pendiente():
+    """SXGPC 049: «reintentar --prompt» vale para una pendiente o retenida: cambia el encargo y nada más (ni su sitio ni sus intentos)."""
+    sys.path.insert(0, RAIZ)
+    from harness.nucleo import db as dbmod
+    base = copia()
+    try:
+        proyecto_con_limites(base, ["Falso A"], {}, [])
+        b = dbmod.abrir(base)
+        uno, dos, tres = (b.agregar(x, "viejo", [f"{x}/"]) for x in ("uno", "dos", "tres"))
+        b.poner_meta(f"retenida:{dos}", "espera a Zuy")
+        nuevo = os.path.join(base, "nuevo.md")
+        open(nuevo, "w", encoding="utf-8").write("# Dos\n```text\nencargo nuevo\n```\n")
+        antes = b.tarea(dos)
+        cod, out = correr(base, "flujo.py", "reintentar", dos, "cambió el diseño", "--prompt", nuevo)
+        t = b.tarea(dos)
+        assert cod == 0 and "sigue en su sitio" in out and f"soltar {dos}" in out and t["descripcion"] == "encargo nuevo", (out, t)
+        assert [x["id"] for x in b.tareas("pendiente")] == [uno, dos, tres] and b.meta(f"retenida:{dos}") == "espera a Zuy"
+        assert (t["intentos"], t["max_intentos"], b.meta(f"reintentos:{dos}")) == (antes["intentos"], antes["max_intentos"], None), t
+        for extra in ((), ("--prompt", nuevo, "--desde-cero")):
+            cod, out = correr(base, "flujo.py", "reintentar", tres, "x", *extra)
+            assert cod and "está pendiente" in out and b.tarea(tres)["descripcion"] == "viejo", out
+        b.actualizar(tres, estado="corriendo")
+        cod, out = correr(base, "flujo.py", "reintentar", tres, "x", "--prompt", nuevo)
+        assert cod and "--ya" in out and b.tarea(tres)["descripcion"] == "viejo", out
+        b.cerrar()
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+
+
 def prueba_corregir_pasos_y_archivos_de_una_tarea():
     """«reintentar --prompt» cambia los pasos de una tarea de comando (SXGPC T174, T254), y los archivos se pueden ampliar al pedir una
     corrección (T182). Descartar limpia lo que quedaba por publicar (T083) y vale para una pendiente."""

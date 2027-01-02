@@ -19,6 +19,7 @@ r"""HiveAI: punto de entrada único del harness. Lo llama el flujo.cmd del proye
   flujo.cmd ronda <nombre>           resumen conjunto de las tareas de una ronda («- Ronda:» en la tarea)
   flujo.cmd tira <salida.png> <imágenes...> [--recorte X,Y,AN,AL]       tira comparativa de capturas (sin IA)
   flujo.cmd esperar                  espera (en segundo plano) a que haya trabajo para el orquestador y lo resume
+  flujo.cmd nota <tarea> "texto" [--ya]                                agrega algo a su encargo; --ya: le llega ahora, sin perder su avance
   flujo.cmd detener <tarea> ["motivo"]                                 para una en curso: queda retenida, con su avance
   flujo.cmd mec [nombre datos...] [--ver | --completa]                  las órdenes propias del proyecto (ajustes/mec.txt)
   flujo.cmd tanda [entregas] [--espera MIN]                             cada cuántas entregas se llama al orquestador

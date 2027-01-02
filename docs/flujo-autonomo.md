@@ -71,7 +71,8 @@ Todo se corre con el lanzador de la carpeta de datos: `& '<datos>\flujo.cmd' <co
    reintenta él mismo: `flujo.cmd reintentar <tarea> "motivo" [--prompt <archivo>] [--desde-cero]`, con intentos
    nuevos. Si necesita antes el trabajo de otra, `--depende <tarea>...` en la misma orden: vuelve a la cola y la espera. Si el error fue del ejecutor, reasigna (`asignar`) o descarta. Si se paró por una **DUDA**, la contesta con
    el mismo comando (`reintentar <tarea> "respuesta"`); contestar no gasta su tope de reintentos.
-   - Para decirle algo a **una** tarea abierta: `flujo.cmd nota <tarea> "texto"` (va en su próximo intento).
+   - Para decirle algo a **una** tarea abierta: `flujo.cmd nota <tarea> "texto"` (va en su próximo intento). Si está en curso y
+     el cambio no puede esperar, agrega `--ya`: una sola orden la detiene, guarda su avance y la relanza con la nota.
    - Un texto de varios renglones va con `--archivo <ruta>`: escrito en la orden, `flujo.cmd` solo recibe el primero.
    - Para corregir con otro ejecutor: `veredicto <tarea> corrige "motivo" --ejecutor <nombre>`.
      `instrucciones.md` va a todas las tareas: lo que es de una sola no se pone ahí, porque se paga en todos los turnos.

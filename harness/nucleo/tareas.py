@@ -242,6 +242,13 @@ def recortar_texto(texto, n=MAX_TRASPASO):
     return f"[… {len(texto) - n} caracteres omitidos]\n" + texto[-n:]
 
 
+def bloque_cambios(base, tid):
+    """Las notas que llegaron con la tarea ya empezada («flujo.cmd nota»): abren el prompt y mandan sobre el encargo. "" si no hay."""
+    notas = json.loads(base.meta(f"notas_ya:{tid}") or "[]")
+    return (f"CAMBIO PEDIDO A MITAD DE TRABAJO en {tid}. Manda sobre el encargo de abajo si se contradicen; entre estos cambios, vale "
+            "lo último:\n" + "\n".join("- " + x.strip().replace("\n", "\n  ") for x in notas)) if notas else ""
+
+
 def entrega_del_registro(log, cola=256 * 1024):
     """Respaldo: DECISIÓN/DUDA/PENDIENTE en los textos del final del registro del turno (algunas CLIs los dejan en un
     mensaje anterior y la respuesta final es solo «Listo»)."""

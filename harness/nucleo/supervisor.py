@@ -90,7 +90,7 @@ from harness.nucleo import satelites as sat
 from harness.nucleo.cuota import (RE_IMAGEN, SIN_SESION_S, es_sin_cuota, es_sin_sesion, hasta_de_cuota, mismo_modelo,
                                   modelo_del_limite)
 from harness.nucleo.lecciones import anotar_leccion, aprobadas
-from harness.nucleo.tareas import (INSTRUCCION_ENTREGA, NADA, duda_de, encolar, entrega_de, entrega_del_registro,
+from harness.nucleo.tareas import (INSTRUCCION_ENTREGA, NADA, bloque_cambios, duda_de, encolar, entrega_de, entrega_del_registro,
                                    leer_tarea_md, pasada_de_tope, recortar_texto, resolver_ejecutor, satelites_de,
                                    slug, tope_de_tarea, aviso_de_tope)
 
@@ -106,6 +106,7 @@ SIN_TURNO = "sin turno para verificar: "  # así empieza la nota de una tarea he
 SIN_MEMORIA = "las pruebas se quedaron sin memoria: "  # varias veces seguidas: no se sabe si es la PC o la tarea
 SIN_TIEMPO = "las pruebas no terminaron a tiempo: "  # se cortaron dos veces sin que ninguna fallara
 DUDA = "DUDA del ejecutor: "  # así empieza la nota de una tarea que se paró por una duda
+PLAZO_CAMBIO_S = 90  # lo que se espera a que pare un turno para darle un cambio (medir lo que cambió puede tardar medio minuto)
 ARRANQUE_FALLIDO_S = 20  # un fallo sin consumo ni cambios en menos de esto es de configuración
 
 
@@ -573,6 +574,9 @@ class Supervisor:
         with self.lock:
             if not slot.tarea:
                 return
+            if slot.parada and slot.parada[0] == "cambio" and tipo != "cambio":  # manda la última orden: ya no se relanza
+                self.db.borrar_meta(f"cambio_ya:{slot.tarea['id']}")
+                self.db.poner_meta(f"respuesta_ya:{slot.tarea['id']}", f"pidieron otra cosa mientras se detenía ({motivo}): no se relanza")
             slot.parada = (tipo, motivo)
             if slot.proc and slot.proc.poll() is None:
                 with open(self._ruta_detener(slot), "w", encoding="utf-8") as f:
@@ -881,7 +885,8 @@ class Supervisor:
         if n > 1:
             partes.append(self._traspaso(tarea, n, wt))
         partes += self._encargos(tarea["id"])
-        texto = "\n\n".join(self._instrucciones() + partes)
+        cambios = bloque_cambios(self.db, tarea["id"])
+        texto = "\n\n".join(([cambios] if cambios else []) + self._instrucciones() + partes)
         conf = configuracion.conf_de(self.cfg, s.cli, s.nombre)
         estilo = ui.texto_estilo(self.cfg, conf) if s.cli != "falso" else ""
         return f"{estilo}\n\n{texto}".strip() if estilo else texto
@@ -1014,7 +1019,7 @@ class Supervisor:
     def _texto_para_satelite(self, tarea, n):
         """Lo que viaja al satélite: la tarea, los resultados de sus dependencias y el traspaso. Las instrucciones
         base las pone el satélite (las suyas), igual que su modelo."""
-        partes = [tarea.get("descripcion") or ""]
+        partes = [bloque_cambios(self.db, tarea["id"]), tarea.get("descripcion") or ""]
         for dep in tarea.get("depende") or []:
             r = self.db.resultado(dep)
             if r:
@@ -1281,6 +1286,8 @@ class Supervisor:
                 self._ev("bloqueo", f"{tarea['id']}: se pidió solo verificarla, pero su rama no tiene trabajo propio; no se lanza",
                          tarea["id"], s.nombre)
                 return
+        fresca = self.db.tarea(tarea["id"])  # preparar la carpeta tarda: pudieron corregirle el encargo mientras tanto
+        tarea = {**tarea, "descripcion": fresca["descripcion"], "pasos": fresca["pasos"]}
         texto = self._componer_prompt(s, tarea, n, wt)
         self._aviso_costo(s, tarea, texto)
         prompt, h = self._archivar_prompt(s, tarea, n, texto)
@@ -1373,6 +1380,9 @@ class Supervisor:
 
     def _vigilar_turno(self, s):
         if s.proc.poll() is None:
+            if s.parada and s.parada[0] == "cambio":
+                self._vencer_cambio(s)
+                return
             tope = tope_de_tarea(self.db, self.cfg, s.tarea["id"])
             if tope and s.fase != "deteniendo":
                 vivo = self._json(os.path.join(self.estado_dir, f"{s.prefijo}-{s.tarea['id']}.vivo.json"))
@@ -1442,6 +1452,9 @@ class Supervisor:
                 return
             if tipo == "devolver":
                 self._devolver(s, motivo)
+                return
+            if tipo == "cambio":
+                self._relanzar(s)
                 return
             if tipo == "tope":
                 self.db.actualizar(tid, estado="bloqueada", asignada=None, nota=motivo)
@@ -1825,6 +1838,74 @@ class Supervisor:
             self.detener(s, motivo, "devolver")
             self._ev("detenido", f"{tid}: {s.nombre} se detiene ({motivo})", tid, s.nombre)
 
+    def cambiar_encargo(self, tid):
+        """«flujo.cmd nota --ya»: detiene el turno para relanzarlo con las notas nuevas. Devuelve por qué no, o "" si se hace (o
+        si ya se estaba haciendo, o el turno en curso ya las tiene)."""
+        with self.lock:
+            s = next((x for x in self.slots + self.externos if x.tarea and x.tarea["id"] == tid), None)
+            if s is None:
+                return "ya no está en curso"
+            if s.cli == "satelite" or s.fase == "remoto":
+                return "la tiene un satélite: desde aquí no se corta"
+            if s.fase == "verificando":
+                return "está verificando: no se corta"
+            if s.parada:
+                return "" if s.parada[0] == "cambio" else f"ya se estaba deteniendo ({s.parada[1]}): no se relanza sola"
+            if self._tiene_los_cambios(s):
+                return ""
+            self.db.poner_meta(f"cambio_ya:{tid}", time.time())
+            self.detener(s, "cambio pedido a mitad de trabajo", "cambio")
+            self._ev("detenido", f"{tid}: {s.nombre} se detiene para seguir con el cambio pedido", tid, s.nombre)
+            return ""
+
+    def _tiene_los_cambios(self, s):
+        prompt = next((i["prompt"] for i in reversed(self.db.intentos(s.tarea["id"])) if i["id"] == s.intento), "")
+        return bloque_cambios(self.db, s.tarea["id"]) + "\n\n" in self._leer(prompt)
+
+    def _vencer_cambio(self, s):
+        """No paró a tiempo: no se lanza otro encima. Cuando por fin pare, queda retenida con su avance."""
+        tid = s.tarea["id"]
+        if time.time() - float(self.db.meta(f"cambio_ya:{tid}") or 0) < PLAZO_CAMBIO_S:
+            return
+        motivo = f"{s.nombre} no se detuvo en {PLAZO_CAMBIO_S} s para recibir el cambio pedido"
+        s.parada = ("devolver", motivo)
+        self._guardar_slot(s)
+        self.db.poner_meta(f"retenida:{tid}", motivo)
+        self.db.borrar_meta(f"cambio_ya:{tid}")
+        self.db.poner_meta(f"respuesta_ya:{tid}", f"{motivo}: no se lanza otro encima. Cuando pare, queda retenida con su avance y la "
+                                                  f"nota; entonces, «flujo.cmd soltar {tid}»")
+        self._ev("aviso", f"{tid}: {motivo}; queda retenida", tid, s.nombre)
+
+    def _relanzar(self, s):
+        """Se detuvo para recibir un cambio: su avance queda guardado y sigue el mismo ejecutor, en el acto. No cuenta como fallo."""
+        tid, wt = s.tarea["id"], s.worktree
+        t = self.db.tarea(tid)
+        self._guardar_avance(s, "antes de darle el cambio pedido")
+        self.db.poner_meta(f"conserva_ya:{tid}", len(self._archivos_propios(wt, t)))
+        self.db.actualizar(tid, estado="pendiente", asignada=None, max_intentos=(t.get("max_intentos") or self.max_intentos) + 1,
+                           nota=f"detenida para darle un cambio pedido a mitad de trabajo; su avance está en la rama {t.get('rama')}")
+        self._liberar(s)
+        try:
+            if not (self.pausado or self.tope_dia_alcanzado() or self.db.sin_cuota(s.nombre) or self._sin_memoria()
+                    or pasada_de_tope(self.db, self.cfg, tid)):
+                self._lanzar(s, self.db.tarea(tid))  # ya: si pasara por la cola, otra podría tomar el ejecutor o sus archivos
+        finally:
+            self.db.borrar_meta(f"cambio_ya:{tid}")
+
+    def _archivos_propios(self, wt, t):
+        """Los archivos que cambió la tarea en su rama (los de sus dependencias no cuentan) o que no se pudieron guardar."""
+        rama = f"refs/heads/{t.get('rama')}"
+        pub = publicar.config_publicar(self.cfg)
+        bases = [x for x in (self.rama_base, f"{pub['remoto']}/{pub['rama']}")
+                 if self._git(wt, "rev-parse", "--verify", "-q", x, check=False).returncode == 0]
+        out = set(self._estado_arbol(wt)[0])
+        log = self._git(wt, "-c", "core.quotepath=false", "log", "--format=%x00%s", "--name-only", rama, "--not", *bases, check=False).stdout
+        for bloque in log.split("\0"):
+            asunto, *archivos = bloque.splitlines() or [""]
+            if re.match(rf"(?:WIP )?{re.escape(t['id'])}:", asunto):
+                out |= {x for x in archivos if x}
+        return out
+
     def _devolver(self, s, motivo):
         t = self.db.tarea(s.tarea["id"])
         self._guardar_avance(s, f"antes de detenerla ({motivo})")
@@ -1863,6 +1944,12 @@ class Supervisor:
                 self.devolver(tid, p["valor"] or "pedido del orquestador")
             except ValueError as e:
                 self._ev("aviso", f"{tid}: no se detuvo ({e})", tid)
+        for p in self.db.metas("pedido_ya:"):
+            self.db.borrar_meta(p["clave"])
+            tid = p["clave"].split(":", 1)[1]
+            respuesta = self.cambiar_encargo(tid)
+            if respuesta:
+                self.db.poner_meta(f"respuesta_ya:{tid}", respuesta)
 
     def _auditar(self):
         """Auditoría de cada tarea que se cerró (por revisar, bloqueada, aceptada) y cambió desde la última vez."""

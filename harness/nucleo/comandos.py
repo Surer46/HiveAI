@@ -18,7 +18,7 @@ from harness.nucleo import db as dbmod
 from harness.nucleo import satelites as sat
 from harness.nucleo.lecciones import decidir_leccion, describir, listar_lecciones, recomendar_leccion
 from harness.nucleo.supervisor import DUDA, SIN_MEMORIA, SIN_TIEMPO, SIN_TURNO, Supervisor
-from harness.nucleo.tareas import (BLOQUE_COMANDOS, aviso_de_tope, comprobar_mec, encolar, gasto_de_tarea, leer_tarea_md, nombres_ejecutores,
+from harness.nucleo.tareas import (BLOQUE_COMANDOS, aviso_de_tope, bloque_cambios, comprobar_mec, encolar, gasto_de_tarea, leer_tarea_md, nombres_ejecutores,
                                    pasada_de_tope, receta, revisar_pasos,
                                    resolver_ejecutor, tope_de_tarea)
 
@@ -567,11 +567,15 @@ def reintentar(base, cfg, tid, motivo, quien="orquestador", prompt=None, intento
     t = base.tarea(tid)
     if not t:
         raise ValueError(f"no existe la tarea {tid}")
-    if t["estado"] not in ("bloqueada", "fallida"):
-        raise ValueError(f"{tid} está {t['estado'].replace('_', ' ')}: se reintenta una bloqueada o fallida "
-                         "(una por revisar se corrige con «veredicto <tarea> corrige»)")
+    if t["estado"] not in ("bloqueada", "fallida") and not (t["estado"] == "pendiente" and prompt):
+        raise ValueError(f"{tid} está {t['estado'].replace('_', ' ')}: se reintenta una bloqueada o fallida " + {
+            "pendiente": "(a una que no ha salido, «--prompt <archivo>» le cambia el encargo; si está retenida, «soltar» la deja salir)",
+            "corriendo": f"(a una en curso, «flujo.cmd nota {tid} \"texto\" --ya» le da el cambio y la relanza con su avance)",
+        }.get(t["estado"], "(una por revisar se corrige con «veredicto <tarea> corrige»)"))
     if not motivo.strip():
         raise ValueError("el reintento necesita el motivo: qué estaba mal y qué se corrigió")
+    if t["estado"] == "pendiente" and (desde_cero or ampliar or solo_verificar or depende or intentos):
+        raise ValueError(f"{tid} está pendiente: «--prompt» solo le cambia el encargo, sin otras opciones")
     if ampliar and (ampliar < 0 or not permiso.strip()):
         raise ValueError("ampliar el tope de una tarea lo decide el usuario: agrega --permiso \"lo que dijo\" (queda en la auditoría)")
     if solo_verificar and (prompt or desde_cero or t["tipo"] == "comando" or not t.get("rama")):
@@ -582,6 +586,8 @@ def reintentar(base, cfg, tid, motivo, quien="orquestador", prompt=None, intento
     if malo:
         raise ValueError(f"comando no permitido para el mecánico: «{malo}»")
     comprobar_mec(cfg, pasos or [])
+    if t["estado"] == "pendiente":
+        return _cambiar_encargo(base, t, motivo, prompt, pasos)
     depende = list(dict.fromkeys([*(t.get("depende") or []), *depende])) if depende else None
     revisar_dependencias(base, tid, depende or [])
     if pasada_de_tope(base, cfg, tid) and not ampliar and not solo_verificar:
@@ -648,6 +654,19 @@ def reintentar(base, cfg, tid, motivo, quien="orquestador", prompt=None, intento
     return f"{tid} vuelve a la cola con {nuevos} intento(s) nuevo(s) · motivo: {_medida(motivo)}{levantada}" + ampliada \
         + (" · solo se verifica, sin llamar a la IA" if solo_verificar else _margen(base, cfg, tid)) + _aun_no_sale(base, tid) \
         + aviso_si_no_corre(base) + ("\nPasos nuevos (los corre cmd.exe):\n" + "\n".join(f"  {x}" for x in pasos) if pasos else "")
+
+
+def _cambiar_encargo(base, t, motivo, prompt, pasos):
+    """El encargo nuevo de una que no corre: sigue en su sitio de la cola, con sus intentos, y retenida si lo estaba."""
+    tid, campo, valor = t["id"], *(("pasos", json.dumps(pasos)) if pasos else ("descripcion", prompt))
+    if not base.x(f"UPDATE tareas SET {campo}=?, actualizada=? WHERE id=? AND estado='pendiente'", (valor, time.time(), tid)).rowcount:
+        raise ValueError(f"{tid} acaba de salir: «flujo.cmd nota {tid} \"texto\" --ya» le da el cambio")
+    base.borrar_meta(f"solo_verificar:{tid}")  # hay trabajo nuevo que hacer: no basta con verificar
+    base.evento("tarea", f"{tid}: {'pasos corregidos' if pasos else 'prompt corregido'} sin moverla de la cola: {motivo}", tid)
+    retenida = base.meta(f"retenida:{tid}")
+    return f"{tid}: encargo cambiado; sigue en su sitio de la cola" + (
+        f", retenida ({retenida}): «flujo.cmd soltar {tid}» la deja salir" if retenida else _aun_no_sale(base, tid)) + (
+        "\nPasos nuevos (los corre cmd.exe):\n" + "\n".join(f"  {x}" for x in pasos) if pasos else "")
 
 
 def revisar_dependencias(base, tid, ids):
@@ -743,27 +762,115 @@ def soltar(base, tid):
     return f"{tid} vuelve a su lugar en la cola" + _aun_no_sale(base, tid) + aviso_si_no_corre(base)
 
 
-def agregar_nota(base, tid, texto, reemplaza=False):
-    """Con `reemplaza`, anula las anteriores. Una nota del orquestador para una tarea que sigue abierta: va en el prompt de su próximo intento, solo en esa
+def agregar_nota(base, tid, texto, reemplaza=False, ya=False):
+    """Con `reemplaza`, anula las anteriores. Las que llegan con la tarea empezada (en curso, o con `ya`) abren el prompt. Una nota del orquestador para una tarea que sigue abierta: va en el prompt de su próximo intento, solo en esa
     tarea (instrucciones.md va a todas)."""
     t = base.tarea(tid)
     if not t:
         raise ValueError(f"no existe la tarea {tid}")
-    if t["estado"] in ("por_revisar", "aceptada", "cancelada"):
-        raise ValueError(f"{tid} está {t['estado'].replace('_', ' ')}: ya no tiene otro intento al que darle la nota")
+    subiendo = ya and t["estado"] == "aceptada" and any(x["id"] == tid for x in base.publicandose())
+    if t["estado"] in ("por_revisar", "aceptada", "cancelada") and not subiendo:
+        raise ValueError(f"{tid} está {t['estado'].replace('_', ' ')}: ya no tiene otro intento al que darle la nota" + (
+            f" (para pedirle un cambio: «flujo.cmd veredicto {tid} corrige»)" if t["estado"] == "por_revisar" else ""))
     if not texto.strip():
         raise ValueError("la nota está vacía")
-    previas = json.loads(base.meta(f"notas:{tid}") or "[]")
+    previas = [x for k in ("notas", "notas_ya") for x in json.loads(base.meta(f"{k}:{tid}") or "[]")]
+    if reemplaza:
+        for k in ("notas", "notas_ya"):
+            base.borrar_meta(f"{k}:{tid}")
+    clave = "notas_ya" if t["estado"] in dbmod.ACTIVOS or (ya and t.get("intentos")) else "notas"
     notas = ([] if reemplaza else previas) + [texto.strip()]
-    base.poner_meta(f"notas:{tid}", json.dumps(notas, ensure_ascii=False))
+    # En una sola instrucción: dos órdenes a la vez no se pisan.
+    base.x("INSERT INTO meta(clave, valor) VALUES(?, json_array(?)) ON CONFLICT(clave) DO UPDATE SET valor=json_insert(valor, '$[#]', ?)",
+           (f"{clave}:{tid}", texto.strip(), texto.strip()))
     base.evento("tarea", f"{tid}: nota del orquestador: {texto.strip()}", tid)
     guardada = f"nota guardada ({_medida(texto)}" + (
         f"; reemplaza {len(previas)} anterior(es))" if reemplaza and previas else
         f"; van {len(notas)}, todas le llegan: --reemplaza anula las anteriores)" if len(notas) > 1 else ")")
+    if ya and (t["estado"] in dbmod.ACTIVOS or subiendo):
+        return f"{tid}: {guardada}"
     if t["estado"] in dbmod.ACTIVOS:
-        return f"{tid}: {guardada}; está en curso, así que solo le llega si hace falta otro intento"
+        return (f"{tid}: {guardada}; está en curso, así que solo le llega si hace falta otro intento" + (
+            f". Para que le llegue ahora, con su avance: «flujo.cmd nota {tid} --ya»" if t["estado"] == "corriendo" and t["tipo"] == "ia"
+            else ""))
     return f"{tid}: {guardada}; le llega en su próximo intento" + (
         " (está bloqueada: «flujo.cmd reintentar» la devuelve a la cola)" if t["estado"] in ("bloqueada", "fallida") else "")
+
+
+def nota_ya(base, cfg, tid, texto="", reemplaza=False, avisar=lambda texto: None, paso=0.3):
+    """«nota --ya»: la nota, y la tarea en curso se detiene y sigue con ella, sin perder su avance. Vuelve cuando el intento nuevo
+    ya arrancó. Sin texto, hace llegar las que ya estaban guardadas. La parada y el relanzamiento los hace el supervisor: si
+    cortan esta orden, terminan igual."""
+    t = base.tarea(tid)
+    if not t:
+        raise ValueError(f"no existe la tarea {tid}")
+    if t["tipo"] == "comando":
+        raise ValueError(f"{tid} es de comando: no lee notas. «flujo.cmd detener {tid}» y «flujo.cmd reintentar {tid} \"motivo\" --prompt "
+                         f"<archivo>» le cambian los pasos; después, «flujo.cmd soltar {tid}»")
+    if texto:
+        dicho = agregar_nota(base, tid, texto, reemplaza, ya=True)
+    elif bloque_cambios(base, tid):
+        dicho = f"{tid}: nota ya guardada"
+    else:
+        raise ValueError(f"{tid} no tiene notas sin entregar: falta el texto, entre comillas, o --archivo <ruta>")
+    t = base.tarea(tid)
+    if t["estado"] == "aceptada":
+        return f"{dicho} · se está publicando: no se corta. Ya no tiene otro intento: si el cambio hace falta, va en una tarea nueva"
+    verificando = (" · está verificando: no se corta. Si no pasa las pruebas, le llega en el siguiente intento; si pasa, pídelo con "
+                   f"«flujo.cmd veredicto {tid} corrige»")
+    if t["estado"] == "verificando":
+        return dicho + verificando
+    if t["estado"] not in dbmod.ACTIVOS:
+        retenida = base.meta(f"retenida:{tid}")
+        return (dicho if texto else f"{dicho}; le llega en su próximo intento") + " · no está en curso" + (
+            f", está retenida ({retenida}): «flujo.cmd soltar {tid}» la deja salir" if retenida else "")
+    if aviso_si_no_corre(base):
+        raise ValueError(dicho + aviso_si_no_corre(base) + ". Sin él no se puede relanzar")
+    ya_estaba = _intento_con_cambios(base, tid)
+    if ya_estaba:
+        return f"{tid}: el intento {ya_estaba['n']}, en curso, ya tiene esa nota"
+    base.borrar_meta(f"respuesta_ya:{tid}")
+    base.poner_meta(f"pedido_ya:{tid}", "1")
+    avisar(f"{dicho} · se detiene a {t.get('asignada') or 'su ejecutor'} para relanzarla con ella…")
+    limite, quieta = time.time() + 240, 0
+    while time.time() < limite:
+        nuevo = _intento_con_cambios(base, tid)
+        if nuevo:
+            n = int(base.meta(f"conserva_ya:{tid}") or 0)
+            return (f"{tid} relanzada (intento {nuevo['n']}) con tu nota; " + (
+                f"conserva {n} archivo{'s' if n != 1 else ''} cambiado{'s' if n != 1 else ''}" if n else
+                "todavía no había cambiado ningún archivo") + _margen(base, cfg, tid))
+        respuesta = base.meta(f"respuesta_ya:{tid}")
+        t = base.tarea(tid)
+        if respuesta and respuesta.startswith("está verificando"):
+            return dicho + verificando
+        if respuesta:
+            raise ValueError(f"{tid}: nota guardada, pero {respuesta}" + (
+                f" (está {t['estado'].replace('_', ' ')})" if respuesta == "ya no está en curso" else ""))
+        # Parada y sin que nadie la esté relanzando, dos vistas seguidas: el supervisor no pudo.
+        quieta = quieta + 1 if t["estado"] not in dbmod.ACTIVOS and not base.meta(f"cambio_ya:{tid}") \
+            and not base.meta(f"pedido_ya:{tid}") else 0
+        if quieta >= 2:
+            por = ui.motivo_de_pausa(cfg, base)
+            por = f"el harness está en pausa ({por})" if por else motivos_de_espera(base, cfg).get(tid) or t.get("nota") or "sin motivo"
+            raise ValueError(f"{tid}: se detuvo con su avance y la nota va en su próximo intento, pero todavía no sale: {por}")
+        time.sleep(paso)
+    raise ValueError(f"{tid}: nota guardada, pero el supervisor no la relanzó en 4 minutos: mira «flujo.cmd cola»")
+
+
+def _intento_con_cambios(base, tid):
+    """El intento que corre ahora mismo, si su prompt ya trae todas las notas que llegaron a mitad de trabajo."""
+    ult = (base.intentos(tid) or [None])[-1]
+    if not ult or ult.get("fin"):
+        return None
+    slot = json.loads(base.meta(f"slot:{ult['ejecutor']}") or "{}")
+    if slot.get("intento") != ult["id"] or slot.get("parada") or slot.get("fase") != "trabajando":
+        return None
+    try:
+        with open(ult["prompt"], encoding="utf-8") as f:
+            return ult if bloque_cambios(base, tid) + "\n\n" in f.read() else None
+    except (OSError, TypeError):
+        return None
 
 
 def cambiar_archivos(base, tid, archivos):
@@ -1097,9 +1204,16 @@ def _completar_texto(a):
             raise ValueError(f"{a.archivo} está vacío")
         setattr(a, campo, texto.replace("\r\n", "\n").strip())
     elif not getattr(a, campo):
+        if getattr(a, "ya", False):  # «nota T003 --ya»: hace llegar las que ya están guardadas
+            a.texto = ""
+            return
         if a.cmd != "asignar":
             raise ValueError(f"falta el {campo}: entre comillas, o --archivo <ruta>")
         a.motivo = "pedido del orquestador"
+
+
+CUAL_ORDEN = ("Cuál usar: nota = agregar algo; nota --ya = cambiarle algo a una en curso sin que pierda su avance; detener = que pare y "
+              "espere; reintentar = una bloqueada o fallida; reintentar --prompt = encargo nuevo para una que no está corriendo.")
 
 
 def main(argv=None):
@@ -1158,7 +1272,11 @@ def main(argv=None):
     v.add_argument("--ejecutor", help="con «corrige»: quién hace la corrección (nombre o CLI), sin otra orden")
     v.add_argument("--archivos", nargs="+", help="con «corrige»: la lista completa de archivos que puede tocar la corrección")
     ri = sub.add_parser("reintentar", help="devuelve a la cola una tarea bloqueada o fallida (el error fue del "
-                                           "orquestador: prompt, dependencia, configuración), con intentos nuevos")
+                                           "orquestador: prompt, dependencia, configuración), con intentos nuevos; con --prompt, "
+                                           "también cambia el encargo de una pendiente",
+                        description="Para una que se PARÓ (bloqueada o fallida) por un error del encargo: vuelve a la cola con intentos "
+                                    "nuevos. Con --prompt vale también para una pendiente o retenida: le cambia el encargo entero "
+                                    "sin moverla de su sitio. " + CUAL_ORDEN)
     ri.add_argument("tarea")
     ri.add_argument("motivo", nargs="?", help="qué estaba mal y qué se corrigió (queda en la auditoría)")
     ri.add_argument("--prompt", help="archivo con el prompt corregido (un .md de entrada con su bloque text, o texto); en una de "
@@ -1171,7 +1289,9 @@ def main(argv=None):
     ri.add_argument("--desde-cero", action="store_true", help="descarta lo que dejaron los intentos anteriores")
     ri.add_argument("--depende", nargs="+", default=[], metavar="TAREA",
                     help="no sale hasta que estén estas tareas (se suman a las que ya espera)")
-    de = sub.add_parser("detener", help="detiene una tarea en curso y la deja retenida en la cola, con su avance")
+    de = sub.add_parser("detener", help="detiene una tarea en curso y la deja retenida en la cola, con su avance, hasta «soltar»",
+                        description="Para que una tarea en curso PARE y no siga hasta que digas («soltar»). Si solo quieres cambiarle "
+                                    "algo y que siga, es «nota --ya». " + CUAL_ORDEN)
     de.add_argument("tarea")
     de.add_argument("motivo", nargs="?", default="pedido del orquestador")
     rt = sub.add_parser("retener", help="una pendiente, bloqueada o fallida no se lanza hasta «soltar»; el motivo queda a la vista")
@@ -1182,9 +1302,14 @@ def main(argv=None):
     de = sub.add_parser("dependencias", help="cambia de qué tareas depende una pendiente, bloqueada o fallida (sin nada: de ninguna)")
     de.add_argument("tarea")
     de.add_argument("de", nargs="*")
-    nt = sub.add_parser("nota", help="agrega una nota del orquestador a una tarea abierta: va en su próximo intento")
+    nt = sub.add_parser("nota", help="agrega algo al encargo de una tarea abierta: va en su próximo intento, o ahora mismo con --ya",
+                        description="Para AGREGAR o cambiar algo de un encargo que sigue valiendo. Sin --ya va en el próximo intento. "
+                                    "Con --ya, la que está en curso se detiene, guarda su avance y sigue con la nota (no cuenta como "
+                                    "intento fallido); vuelve cuando ya arrancó. " + CUAL_ORDEN)
     nt.add_argument("tarea")
     nt.add_argument("texto", nargs="?")
+    nt.add_argument("--ya", action="store_true", help="que le llegue ahora: la detiene y la relanza con su avance (sin texto, hace "
+                                                      "llegar las notas ya guardadas). Si verifica o se publica, no la corta")
     nt.add_argument("--reemplaza", action="store_true", help="anula las notas anteriores de esa tarea")
     for x in (g, lr, v, ri, rt, nt):
         x.add_argument("--archivo", help="lee el texto de un archivo («-»: la entrada estándar). Para más de un renglón: "
@@ -1360,7 +1485,8 @@ def main(argv=None):
         elif a.cmd == "dependencias":
             print(poner_dependencias(base, a.tarea, a.de))
         elif a.cmd == "nota":
-            print(agregar_nota(base, a.tarea, a.texto, a.reemplaza))
+            print(nota_ya(base, cfg, a.tarea, a.texto, a.reemplaza, lambda x: print(x, flush=True)) if a.ya else
+                  agregar_nota(base, a.tarea, a.texto, a.reemplaza))
         elif a.cmd == "archivos":
             print(cambiar_archivos(base, a.tarea, a.archivos))
         elif a.cmd == "al-dia":
