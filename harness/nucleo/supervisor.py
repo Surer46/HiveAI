@@ -618,20 +618,38 @@ class Supervisor:
         for m in self.db.metas("publicar_pendiente:"):  # descartada o corregida después: ya no hay nada que publicar
             if (self.db.tarea(m["clave"].split(":", 1)[1]) or {}).get("estado") != "aceptada":
                 self.db.borrar_meta(m["clave"])
-        while not self._parar.is_set() and not self.terminado:
+        fin = threading.Event()
+        corazon = threading.Thread(target=self._latir_aparte, args=(fin,), daemon=True)
+        corazon.start()
+        try:
+            while not self._parar.is_set() and not self.terminado:
+                try:
+                    self.paso()
+                except Exception as e:  # el supervisor no se cae por un error de una tarea
+                    self._ev("error", f"Error del supervisor: {type(e).__name__}: {e}")
+                self._parar.wait(cada)
+        finally:
+            fin.set()
+            corazon.join(timeout=15)
+
+    def _latir(self):
+        self._ult_latido = time.time()
+        self.db.poner_meta("supervisor_latido", self._ult_latido)  # para el orquestador: «el supervisor está corriendo»
+        self.db.poner_meta("supervisor_atiende", self._ult_latido)  # sube lo que un veredicto deje en la fila
+
+    def _latir_aparte(self, fin):
+        """Una vuelta larga (auditorías, git) no es una caída: el latido va por su lado mientras el bucle viva (SXGPC 050)."""
+        while not fin.wait(5):
             try:
-                self.paso()
-            except Exception as e:  # el supervisor no se cae por un error de una tarea
-                self._ev("error", f"Error del supervisor: {type(e).__name__}: {e}")
-            self._parar.wait(cada)
+                self._latir()
+            except Exception:  # la base ocupada: en la próxima
+                pass
 
     def paso(self):
         """Una vuelta: revisa lo que corre y reparte lo pendiente. Se puede llamar a mano (pruebas)."""
         with self.lock:
-            if time.time() - self._ult_latido >= 5:  # para el orquestador: «el supervisor está corriendo»
-                self._ult_latido = time.time()
-                self.db.poner_meta("supervisor_latido", self._ult_latido)
-                self.db.poner_meta("supervisor_atiende", self._ult_latido)  # sube lo que un veredicto deje en la fila
+            if time.time() - self._ult_latido >= 5:
+                self._latir()
             self._importar_entrada()
             self._atender_pedidos()
             self._auditar()
@@ -1959,7 +1977,7 @@ class Supervisor:
                 continue
             self.db.poner_meta(f"auditada:{t['id']}", marca)
             try:
-                path = auditoria.escribir(self.db, t, self.repo, self.rama_base)
+                path = auditoria.escribir(self.db, t, self.repo, publicar.base_del_cambio(self.cfg, self.repo))
             except Exception as e:  # una auditoría fallida no detiene el trabajo
                 self._ev("error", f"{t['id']}: no se pudo escribir la auditoría ({type(e).__name__}: {e})", t["id"])
                 continue

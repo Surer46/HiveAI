@@ -63,7 +63,7 @@ Todo se corre con el lanzador de la carpeta de datos: `& '<datos>\flujo.cmd' <co
    - si la cola quedó vacía, que es cuando toca planear.
 
    El orquestador no lee el tablero ni los registros. `flujo.cmd entregas` le da las auditorías y los diffs completos de
-   todo lo que espera veredicto en un solo paso (si no cabe, dice qué renglones leer de cada tarea).
+   todo lo que espera veredicto en un solo paso (si no cabe, dice qué renglones leer de cada tarea; de un diff enorme, sus archivos y la orden para verlo).
 4. **Decidir.** El orquestador lee la auditoría y el diff y da su veredicto:
    `flujo.cmd veredicto <tarea> acepta|corrige|descarta "motivo"`. **No crea otra auditoría ni la reescribe:** el
    veredicto se escribe en la última sección de la existente. `corrige` devuelve la tarea a la cola con el motivo como

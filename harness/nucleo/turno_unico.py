@@ -45,6 +45,17 @@ def tomar(datos):
     return None
 
 
+def abierto(datos):
+    """¿Vive el proceso que lleva esta cola, aunque esté ocupado? Se mira su número y no se prueba el candado: probarlo lo tomaría un
+    instante, y un harness que abriera justo entonces creería que ya hay otro."""
+    ruta = os.path.join(datos, "estado", "supervisor.lock")
+    try:
+        with open(ruta, "rb", buffering=0) as f:
+            return vive(f.read(200).decode("utf-8", "replace").strip(), os.path.getmtime(ruta))
+    except OSError:
+        return False
+
+
 def soy(pid):
     """¿Ese número es el de este proceso? En un entorno virtual de Windows, el python.exe del .venv es un lanzador que abre al
     verdadero: quien lo lanzó anotó el número del lanzador, que es el padre de este."""

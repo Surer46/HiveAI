@@ -3,7 +3,7 @@
 Cuando una tarea queda «por revisar», «bloqueada» o «aceptada», el supervisor escribe en el repo del proyecto
 Auditorias/auditoria-<fecha>-<tarea>.md con lo que ya sabe la base y git:
   estado y motivo, rama y commit, intentos (quién, modelo, resultado, duración, consumo o «no reportado»,
-  verificación), cambios (git diff --stat contra la rama base), permisos negados, la entrega del ejecutor
+  verificación), cambios (git diff --stat contra lo publicado, o la rama base si no se publica), permisos negados, la entrega del ejecutor
   (DECISIÓN, DUDA, PENDIENTE) y los prompts enviados.
 El orquestador no crea otra auditoría ni reescribe esta: su veredicto va en la última sección con
 «flujo.cmd veredicto <tarea> acepta|corrige|descarta "motivo"», que la edita en su lugar (y acumula los veredictos
@@ -11,6 +11,7 @@ si hubo correcciones). Al regenerarse la auditoría, esa sección se conserva.
 """
 import datetime
 import glob
+import json
 import os
 import re
 import subprocess
@@ -29,6 +30,43 @@ def _git(cwd, *args):
     except (OSError, subprocess.SubprocessError):
         return ""
     return r.stdout.strip() if r.returncode == 0 else ""
+
+
+_integradas = {}  # repo -> (punta de la base, {punta de una rama ya unida: dónde estaba la base justo antes})
+
+
+def _desde(repo, rama_base, rama):
+    """El punto contra el que se ve lo que hizo `rama`: la base o, si ya la tiene unida (entonces no habría diferencia), la base
+    justo antes de unirla."""
+    punta, base = _git(repo, "rev-parse", "-q", "--verify", f"{rama}^{{commit}}"), _git(repo, "rev-parse", "-q", "--verify", rama_base)
+    if not punta or not base:
+        return rama_base
+    if _integradas.get(repo, ("",))[0] != base:  # una lectura de la historia para todas las de la ronda
+        unidas = {}
+        for x in _git(repo, "log", "--first-parent", "--merges", "--format=%P", base).splitlines():
+            antes, *ramas = x.split()
+            for r in ramas:
+                unidas.setdefault(r, antes)
+        _integradas[repo] = (base, unidas)
+    return _integradas[repo][1].get(punta, rama_base)
+
+
+def cambio(db, tarea, repo, rama_base="main"):
+    """El «git diff --stat» de la tarea; el último renglón es el resumen. "" si no cambió nada. El de una cerrada se guarda: no
+    vuelve a cambiar, y la ronda lo pide por cada una de sus tareas cada vez que se cierra otra (SXGPC 050)."""
+    rama, clave = tarea.get("rama") or f"tarea/{tarea['id']}", f"cambio:{tarea['id']}"
+    punta = _git(repo, "rev-parse", "-q", "--verify", f"{rama}^{{commit}}")
+    guardado = json.loads(db.meta(clave) or "{}")
+    cerrada = tarea["estado"] in ("aceptada", "cancelada")
+    if guardado and (not punta or (cerrada and guardado["cerrada"] and guardado["punta"] == punta)):
+        return guardado["stat"]  # sin la rama (ya se limpió), lo último que se supo
+    partes = _git(repo, "diff", "--stat", f"{_desde(repo, rama_base, rama)}...{rama}").splitlines() if punta else []
+    if len(partes) > MAX_DIFF:
+        partes = partes[:MAX_DIFF - 1] + [f"… {len(partes) - MAX_DIFF} renglones más", partes[-1]]
+    stat = "\n".join(partes)
+    if stat:
+        db.poner_meta(clave, json.dumps({"punta": punta, "cerrada": cerrada, "stat": stat}, ensure_ascii=False))
+    return stat
 
 
 def _miles(n):
@@ -139,12 +177,9 @@ def armar(db, tarea, repo, rama_base="main", publicada=""):
                                f"{m['fallos']} fallo(s) de caché, que reenviaron {_miles(m['reenviado'])} tokens"
                                if m["fallos"] else "sin fallos de caché")]
     lineas += ["", "## Cambios", ""]
-    stat = _git(repo, "diff", "--stat", f"{rama_base}...{rama}")
+    stat = cambio(db, tarea, repo, rama_base)
     if stat:
-        partes = stat.splitlines()
-        if len(partes) > MAX_DIFF:
-            partes = partes[:MAX_DIFF - 1] + [f"… {len(partes) - MAX_DIFF + 1} renglones más", partes[-1]]
-        lineas += ["```", *partes, "```"]
+        lineas += ["```", stat, "```"]
     else:
         lineas.append(f"Sin commits en `{rama}` respecto de `{rama_base}`.")
 
@@ -247,7 +282,7 @@ def escribir_ronda(db, ronda, repo, rama_base="main"):
         tok = sum(i["total"] or 0 for i in intentos)
         total += tok
         ejecutores = ", ".join(dict.fromkeys(i["ejecutor"] for i in intentos if i.get("ejecutor"))) or "—"
-        stat = _git(repo, "diff", "--shortstat", f"{rama_base}...{t.get('rama') or 'tarea/' + t['id']}") or "—"
+        stat = (cambio(db, t, repo, rama_base).splitlines() or ["—"])[-1].strip()
         aud = os.path.relpath(ruta(repo, t["id"]), os.path.dirname(path)).replace(os.sep, "/")
         filas.append(f"| {t['id']} | {_celda(t['titulo'])} | {ESTADOS_CORTOS.get(t['estado'], t['estado'])} | "
                      f"{_celda(ejecutores)} | {len(intentos)} | {_miles(tok)} | {_celda(stat)} | [auditoría]({aud}) |")

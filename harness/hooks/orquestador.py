@@ -27,7 +27,7 @@ import time
 
 from harness.comun import configuracion, rutas, ui
 from harness.nucleo import db as dbmod
-from harness.nucleo import relevo, tanda
+from harness.nucleo import relevo, tanda, turno_unico
 
 LATIDO_VIEJO = 30      # segundos sin latido del supervisor: no está corriendo
 SUPERVISOR_CAIDO = 120  # este silencio, si estaba vivo al empezar a esperar, es una caída (un reinicio tarda segundos)
@@ -100,11 +100,14 @@ def _latido(base):
 
 
 def _supervisor_caido(base, cfg):
-    """Dejó de latir con trabajo que podía seguir, y no por una pausa ni por el tope del día."""
+    """Se cerró con trabajo que podía seguir, y no por una pausa ni por el tope del día. Callado pero con su proceso vivo está
+    ocupado: no es una caída."""
     if time.time() - _latido(base) < SUPERVISOR_CAIDO or base.meta("pausa") == "1":
         return False
     if float(base.meta("supervisor_cerrado") or 0) + 60 > _latido(base):
         return False  # lo cerró el usuario
+    if turno_unico.abierto(ui.DATOS):
+        return False
     tope = (cfg.get("limites") or {}).get("tokens_por_dia")
     if tope and sum(c["total"] or 0 for c in base.consumo()) >= tope:
         return False
@@ -220,7 +223,7 @@ def despertar(limite_s=6 * 3600 - 120):
                 if vence or caido or tanda.motivo(base, cfg, ignorar=ignorar):
                     tareas = para_el_orquestador(base, cfg, entregar=True, ignorar=ignorar)
                     if caido:
-                        tareas.insert(0, "URGENTE: el supervisor dejó de responder con trabajo en la cola. Si el usuario no lo "
+                        tareas.insert(0, "URGENTE: el supervisor se cerró con trabajo en la cola. Si el usuario no lo "
                                          "cerró a propósito, ábrelo («flujo.cmd correr» en segundo plano)")
                     print("[flujo] Hay trabajo para ti. Hazlo sin preguntar al usuario (flujo-autonomo.md):\n"
                           + "\n".join(tareas), file=sys.stderr)

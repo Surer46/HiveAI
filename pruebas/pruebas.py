@@ -1446,6 +1446,162 @@ def prueba_tanda_cuando_se_llama_al_orquestador():
         shutil.rmtree(base, ignore_errors=True)
 
 
+def _main_atrasado(base, tareas):
+    """Repo con remoto cuyo `main` local se quedó 300 archivos atrás de origin/main, y `tareas` en una ronda, cada una con su rama y
+    un archivo. Devuelve (repo, git, base de datos, ids)."""
+    sys.path.insert(0, RAIZ)
+    from harness.nucleo import db as dbmod
+    repo = repo_git(base)
+    git = lambda *a: subprocess.run(["git", "-C", repo, "-c", "user.name=p", "-c", "user.email=p@p", *a],  # noqa: E731
+                                    check=True, capture_output=True, text=True, encoding="utf-8").stdout.strip()
+    remoto = os.path.join(base, "remoto.git")
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", remoto], check=True, capture_output=True)
+    git("remote", "add", "origin", remoto)
+    atras = git("rev-parse", "main")
+    os.makedirs(os.path.join(repo, "ajeno"))
+    for i in range(300):
+        open(os.path.join(repo, "ajeno", f"{i}.txt"), "w").write(f"ajeno {i}\n" * 20)
+    git("add", "ajeno")
+    git("commit", "-qm", "trabajo ya publicado")
+    git("push", "-q", "origin", "main")
+    git("fetch", "-q", "origin")
+    config(base, lambda c: c.update(repo=repo, horario={}, publicar={"activo": True, "verificar_integracion": False}))
+    b = dbmod.abrir(base)
+    ids = [b.agregar(f"Tarea {i}", "x", [f"t{i}.txt"]) for i in range(tareas)]
+    for i, x in enumerate(ids):
+        git("checkout", "-qb", f"tarea/{x}", "origin/main")
+        open(os.path.join(repo, f"t{i}.txt"), "w").write("uno\ndos\n")
+        git("add", f"t{i}.txt")
+        git("commit", "-qm", f"{x}: cambio")
+        b.actualizar(x, ronda="larga", rama=f"tarea/{x}")
+    git("checkout", "-q", "-B", "main", atras)
+    return repo, git, b, ids
+
+
+def prueba_las_auditorias_comparan_con_lo_publicado():
+    """SXGPC 050: con el `main` local atrasado, la auditoría, la ronda, el aviso y «entregas» muestran solo lo de la tarea, también
+    después de publicarla y de limpiar su rama. Un diff enorme no se copia: sus archivos y cómo verlo."""
+    base = copia()
+    try:
+        repo, git, b, (uno, dos) = _main_atrasado(base, 2)
+        from harness.comun import configuracion
+        from harness.nucleo import ajustes, auditoria, publicar, relevo, tanda
+        cfg = configuracion.cargar(base)
+        contra = publicar.base_del_cambio(cfg, repo)
+        assert contra == "origin/main" and publicar.base_del_cambio({**cfg, "publicar": {}}, repo) == "main"
+        assert publicar.base_del_cambio({**cfg, "publicar": {"activo": True, "remoto": "otro"}}, repo) == "main"  # sin remoto, la local
+        assert publicar.base_del_cambio({**cfg, "publicar": {}, "rol": "satelite"}, repo) == "origin/main"
+        b.actualizar(uno, estado="por_revisar")
+        b.actualizar(dos, estado="por_revisar")
+        solo = "1 file changed, 2 insertions(+)"
+        leer = lambda p: open(p, encoding="utf-8").read()  # noqa: E731
+        cod, out = correr(base, "flujo.py", "auditoria", uno)
+        texto = leer(auditoria.ruta(repo, uno))
+        assert cod == 0 and solo in texto and "t0.txt" in texto and "ajeno" not in texto, (out, texto)
+        ronda = leer(auditoria.ruta_ronda(repo, "larga"))
+        assert ronda.count(solo) == 2, ronda
+        assert f"  cambio: {solo}" in tanda.resumen(b, cfg, b.tarea(uno))
+        cod, out = correr(base, "flujo.py", "entregas")
+        assert cod == 0 and out.count("+dos") == 2 and "ajeno" not in out and f"(origin/main...tarea/{uno})" in out, out[:3000]
+        # Ya publicada: origin/main trae su trabajo y aun así se ve qué cambió, aunque no se hubiera guardado.
+        git("checkout", "-q", "--detach", "origin/main")
+        for x in (uno, dos):
+            git("merge", "-q", "--no-ff", "-m", f"{x}: unida", f"tarea/{x}")
+        git("push", "-q", "origin", "HEAD:main")
+        git("fetch", "-q", "origin")
+        git("checkout", "-q", "main")
+        for x in (uno, dos):
+            b.borrar_meta(f"cambio:{x}")
+            b.actualizar(x, estado="aceptada")
+            stat = auditoria.cambio(b, b.tarea(x), repo, contra)
+            assert solo in stat and stat.count("|") == 1, stat
+        cod, out = correr(base, "flujo.py", "entregas", dos)
+        assert "+dos" in out and "t0.txt" not in out.split("## Diff completo")[1], out
+        # Cerrada: se usa lo guardado, sin volver a comparar; y sigue ahí sin la rama.
+        original, usados = auditoria._git, []
+        auditoria._git = lambda c, *a: usados.append(a[0]) or original(c, *a)
+        try:
+            assert solo in auditoria.cambio(b, b.tarea(uno), repo, contra) and usados == ["rev-parse"], usados
+        finally:
+            auditoria._git = original
+        git("branch", "-D", f"tarea/{uno}")
+        assert solo in auditoria.cambio(b, b.tarea(uno), repo, contra)
+        # El tope: por omisión, uno normal va entero; uno enorme, no.
+        git("checkout", "-qb", "tarea/enorme", "origin/main")
+        open(os.path.join(repo, "enorme.txt"), "w").write("".join(f"renglon {i}\n" for i in range(60000)))
+        open(os.path.join(repo, "ñandú.txt"), "w").write("corto\n")
+        git("add", "enorme.txt", "ñandú.txt")
+        git("commit", "-qm", "enorme")
+        git("checkout", "-q", "main")
+        assert relevo.max_diff({}) == relevo.max_diff({"orquestador": {"max_diff": "x"}}) == 200000
+        corto = relevo._diff(repo, contra, "tarea/enorme", relevo.max_diff({}))
+        assert "NO SE COPIA" in corto and "2 archivo(s)" in corto and "60000" in corto and "ñandú.txt" in corto and len(corto) < 600, corto
+        assert f"git diff {contra}...tarea/enorme -- <archivo>" in corto, corto
+        assert "+renglon 59999" in relevo._diff(repo, contra, "tarea/enorme", 0)
+        assert "NO SE PUDO LEER" in relevo._diff(repo, contra, "tarea/no-existe", 1000)
+        assert "orquestador.max_diff" in [a.clave for _, xs in ajustes.grupos(base, cfg) for a in xs]
+        b.cerrar()
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+
+
+def prueba_el_supervisor_late_mientras_audita_y_ocupado_no_es_caido():
+    """SXGPC 050: cerrar una tarea de una ronda de 40, con cada git lento, no calla al supervisor; y uno callado pero vivo no es una
+    caída. Cerrado de verdad, sí."""
+    base = copia()
+    p = None
+    try:
+        repo, git, b, ids = _main_atrasado(base, 40)
+        from harness.comun import ui
+        from harness.hooks import orquestador
+        from harness.nucleo import comandos, turno_unico
+        for x in ids[1:]:
+            b.actualizar(x, estado="aceptada")
+            b.poner_meta(f"auditada:{x}", repr(b.tarea(x)["actualizada"]))
+        b.actualizar(ids[0], estado="por_revisar")
+        # Cada comparación tarda medio segundo: la vuelta pasa de 20 s, como con los 1801 commits de atraso.
+        open(os.path.join(base, "lento.py"), "w", encoding="utf-8").write(
+            "import sys, time\nsys.path.insert(0, '.')\nfrom harness.nucleo import auditoria, comandos\ngit = auditoria._git\n"
+            "def lento(c, *a):\n    if a[0] == 'diff':\n        time.sleep(0.5)\n    return git(c, *a)\n"
+            "auditoria._git = lento\ncomandos.correr_sin_interfaz()\n")
+        p = subprocess.Popen([sys.executable, "lento.py"], cwd=base, env=ENV, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        t0, peor, latio = time.time(), 0, 0
+        while time.time() - t0 < 90 and not any("auditoría en" in e["texto"] for e in b.eventos(0)):
+            latido = float(b.meta("supervisor_latido") or 0)
+            if latido:
+                latio = latio or time.time()
+                peor = max(peor, time.time() - latido)
+            time.sleep(0.2)
+        assert latio and time.time() - latio > 15 and peor < 15, (time.time() - t0, peor)
+        p.wait(timeout=60)
+        assert not b.meta("supervisor_atiende")  # al cerrar ya no late nadie
+        # Callado desde hace cinco minutos, con trabajo en la cola.
+        b.agregar("Pendiente", "x", ["otro.txt"])
+        b.poner_meta("supervisor_latido", time.time() - 300)
+        b.poner_meta("supervisor_cerrado", 0)
+        datos, ui.DATOS = ui.DATOS, base
+        try:
+            cerrado = os.path.join(base, "estado", "supervisor.lock")
+            assert os.path.exists(cerrado) and not turno_unico.abierto(base)
+            assert orquestador._supervisor_caido(b, {}) and "no está corriendo" in comandos.aviso_si_no_corre(b)
+            p = subprocess.Popen([sys.executable, "-c", "import sys, time; sys.path.insert(0, '.'); from harness.nucleo import turno_unico; "
+                                  "assert turno_unico.tomar('.') is None; print('listo', flush=True); time.sleep(120)"], cwd=base, env=ENV,
+                                 stdout=subprocess.PIPE, text=True)
+            assert p.stdout.readline().strip() == "listo"
+            assert turno_unico.abierto(base) and not orquestador._supervisor_caido(b, {}) and not comandos.aviso_si_no_corre(b)
+            p.kill()
+            p.wait()
+            assert orquestador._supervisor_caido(b, {}) and "no está corriendo" in comandos.aviso_si_no_corre(b)
+        finally:
+            ui.DATOS = datos
+        b.cerrar()
+    finally:
+        if p and p.poll() is None:
+            p.kill()
+            p.wait()
+        shutil.rmtree(base, ignore_errors=True)
+
+
 def prueba_entregas_relevo_y_cola_corta():
     """«entregas» da auditorías y diffs completos en un paso (o el índice si no caben); «relevo» escribe RELEVO.md, conserva
     las notas y deja de llamar a la sesión que lo pidió, no a la nueva; «cola» lista solo lo abierto."""

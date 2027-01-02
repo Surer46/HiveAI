@@ -96,6 +96,17 @@ def config_publicar(cfg):
     return p
 
 
+def base_del_cambio(cfg, repo):
+    """Contra qué se compara el trabajo de una tarea: la misma rama de la que nace (Supervisor._preparar_worktree). Con publicación
+    activa (o en un satélite), lo publicado: el `main` local puede llevar mil commits de atraso (SXGPC 050). Si no, la rama local."""
+    p = config_publicar(cfg)
+    local = (cfg.get("supervisor") or {}).get("rama_base") or cfg.get("rama_principal") or "main"
+    remota = f"{p['remoto']}/{p['rama']}" if p["activo"] else ""
+    if str(cfg.get("rol") or "").lower() == "satelite":
+        remota = f"{(cfg.get('coordinacion') or {}).get('remoto') or 'origin'}/{local}"
+    return remota if remota and _git(repo, "rev-parse", "-q", "--verify", f"refs/remotes/{remota}")[0] == 0 else local
+
+
 def compartidos(cfg):
     """Los patrones que dos tareas pueden tocar a la vez porque la publicación los une sola («union»). Sin publicación
     activa, ninguno: nadie los uniría."""

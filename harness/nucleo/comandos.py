@@ -28,7 +28,6 @@ def pendientes(base, cfg, datos):
     """Lo único que tiene que mirar el orquestador, en pocas líneas: qué revisar, qué está bloqueado y si hay que
     planear. Así no lee el tablero, los registros ni la cola entera."""
     repo = os.path.abspath(cfg.get("repo") or ".")
-    rama_base = (cfg.get("supervisor") or {}).get("rama_base") or cfg.get("rama_principal") or "main"
     out = []
     revisar = base.tareas("por_revisar")
     alimentan = {d for x in base.tareas() for d in (x.get("depende") or [])}
@@ -392,7 +391,7 @@ def dar_veredicto(base, cfg, tid, decision, motivo, quien="orquestador", avisar=
         raise ValueError("una corrección necesita el motivo: es lo que recibe el ejecutor")
     repo = os.path.abspath(cfg.get("repo") or ".")
     sup_cfg = cfg.get("supervisor") or {}
-    rama_base = sup_cfg.get("rama_base") or cfg.get("rama_principal") or "main"
+    rama_base = publicar.base_del_cambio(cfg, repo)
     path = auditoria.ruta(repo, tid)
     if not os.path.exists(path):
         path = auditoria.escribir(base, t, repo, rama_base)
@@ -549,8 +548,8 @@ def motivos_de_espera(base, cfg):
 
 def aviso_si_no_corre(base):
     """Si el supervisor no está corriendo, lo que se acaba de encolar no arranca solo: se avisa en la misma línea."""
-    if time.time() - float(base.meta("supervisor_latido") or 0) < 30:
-        return ""
+    if time.time() - float(base.meta("supervisor_latido") or 0) < 30 or turno_unico.abierto(base.dir):
+        return ""  # late, o está ocupado en algo largo: la toma al terminar
     return " · el supervisor no está corriendo: ábrelo («flujo.cmd») o «flujo.cmd correr» en segundo plano"
 
 
@@ -640,7 +639,7 @@ def reintentar(base, cfg, tid, motivo, quien="orquestador", prompt=None, intento
         base.poner_meta("pausa", "0")
         base.poner_meta("racha_sin_avance", 0)
         levantada = " · se levanta la pausa por intentos sin avance (su causa era este error)"
-    rama_base = sup_cfg.get("rama_base") or cfg.get("rama_principal") or "main"
+    rama_base = publicar.base_del_cambio(cfg, repo)
     path = auditoria.ruta(repo, tid)
     if not os.path.exists(path):
         path = auditoria.escribir(base, t, repo, rama_base)
@@ -1052,7 +1051,7 @@ def publicar_tarea(base, cfg, tid, avisar=None, en_fila=False):
     listo, motivo = publicar.lista_para_publicar(cfg, repo)
     if not listo:
         return f"sin publicar ({motivo})"
-    rama_base = (cfg.get("supervisor") or {}).get("rama_base") or cfg.get("rama_principal") or "main"
+    rama_base = publicar.base_del_cambio(cfg, repo)
     p = publicar.config_publicar(cfg)
     fila = {x[0]: x for x in fila_de_publicacion(base)}
     if en_fila and tid not in fila:
@@ -1177,6 +1176,7 @@ def correr_sin_interfaz():
             time.sleep(0.3)
     for e in sup.db.eventos(ultimo):
         imprimir(e)
+    sup.parar(esperar=True)  # que no lata después de esto
     base.borrar_meta("supervisor_atiende")  # ya no hay quien publique: un veredicto sube la suya él mismo
     return 0
 
@@ -1418,9 +1418,8 @@ def main(argv=None):
             t = base.tarea(a.tarea)
             if not t:
                 raise ValueError(f"no existe la tarea {a.tarea}")
-            sup_cfg = cfg.get("supervisor") or {}
-            print(auditoria.escribir(base, t, os.path.abspath(cfg.get("repo") or "."),
-                                     sup_cfg.get("rama_base") or cfg.get("rama_principal") or "main"))
+            repo = os.path.abspath(cfg.get("repo") or ".")
+            print(auditoria.escribir(base, t, repo, publicar.base_del_cambio(cfg, repo)))
         elif a.cmd == "receta":
             print(encolar(base, cfg, {"titulo": f"Receta {a.nombre}", "tipo": "comando", "receta": a.nombre,
                                       "archivos": a.archivos, "depende": a.depende}))
@@ -1533,9 +1532,8 @@ def main(argv=None):
         elif a.cmd == "ronda":
             if not any(t.get("ronda") == a.nombre for t in base.tareas()):
                 raise ValueError(f"no hay tareas en la ronda «{a.nombre}»")
-            sup_cfg = cfg.get("supervisor") or {}
-            print(auditoria.escribir_ronda(base, a.nombre, os.path.abspath(cfg.get("repo") or "."),
-                                           sup_cfg.get("rama_base") or cfg.get("rama_principal") or "main"))
+            repo = os.path.abspath(cfg.get("repo") or ".")
+            print(auditoria.escribir_ronda(base, a.nombre, repo, publicar.base_del_cambio(cfg, repo)))
     except ValueError as e:
         sys.exit(str(e))
     if a.cmd in ("tarea", "entrada", "asignar", "reactivar", "auditoria", "veredicto", "ejecutor-agregar",

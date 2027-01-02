@@ -10,7 +10,7 @@ import shutil
 import subprocess
 
 from harness.comun import configuracion, memoria, tiempos, ui
-from harness.nucleo import tanda
+from harness.nucleo import relevo, tanda
 
 RE_HORA = re.compile(r"([01]\d|2[0-3]):[0-5]\d")
 
@@ -87,7 +87,9 @@ def _generales(cfg):
             A("orquestador.tanda.espera_max_min", "Espera máxima de una entrega", "numero", 45, "Si la tanda no se completa, se "
               "le llama con lo que haya cuando la más antigua lleva este tiempo.", "min", minimo=0.1, maximo=tanda.MAX_ESPERA),
             A("orquestador.tanda.al_vaciarse", "Entregar si nada puede seguir", "si_no", True),
-            A("orquestador.tanda.urgentes", "Lo urgente, al momento", "si_no", True)]),
+            A("orquestador.tanda.urgentes", "Lo urgente, al momento", "si_no", True),
+            A("orquestador.max_diff", "Diff más largo que se le entrega", "entero", relevo.MAX_DIFF, "De cada tarea, en «entregas». "
+              "Uno más largo no se copia: va su lista de archivos y la orden para verlo.", "caracteres", "sin tope")]),
         ("Topes de gasto y de intentos", [
             A("limites.tokens_por_tarea", "Tokens por tarea", "entero", 500000, "La suma de todos sus intentos. Al llegar, pasa a "
               "«Para ti».", "tokens", tope),

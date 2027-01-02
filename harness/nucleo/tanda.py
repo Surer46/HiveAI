@@ -20,7 +20,7 @@ import os
 import time
 
 from harness.comun import ui
-from harness.nucleo import auditoria
+from harness.nucleo import auditoria, publicar
 from harness.nucleo.tareas import duda_de, gasto_de_tarea, tope_de_tarea
 
 POR_OMISION = {"entregas": 1, "espera_max_min": 45, "al_vaciarse": True, "urgentes": True}
@@ -191,12 +191,11 @@ def avance(base, cfg):
 def resumen(base, cfg, t):
     """Lo que hace falta para saber cuál mirar primero, sin abrir cada auditoría: [renglones]."""
     repo = os.path.abspath(cfg.get("repo") or ".")
-    rama_base = (cfg.get("supervisor") or {}).get("rama_base") or cfg.get("rama_principal") or "main"
     intentos = base.intentos(t["id"])
     ult = intentos[-1] if intentos else {}
     verif = next((i["verificacion"] for i in reversed(intentos) if i.get("verificacion")), "") or ""
     partes = [x.strip().lstrip("- ") for x in verif.splitlines()[1:] if x.startswith("- ")]
-    cambio = auditoria._git(repo, "diff", "--shortstat", f"{rama_base}...{t.get('rama') or 'tarea/' + t['id']}").strip()
+    cambio = (auditoria.cambio(base, t, repo, publicar.base_del_cambio(cfg, repo)).splitlines() or [""])[-1].strip()
     negados = [x.get("accion") or "?" for i in intentos for x in i.get("negados") or []]
     out = [f"{t['id']}  {t['titulo']}  ·  {os.path.relpath(auditoria.ruta(repo, t['id']), repo)}",
            f"  {ult.get('ejecutor') or 'sin ejecutor'} · {len(intentos)} intento(s) · "
